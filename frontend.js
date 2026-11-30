@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.47.0'
+  const EXTENSION_VERSION = '1.47.1'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -411,6 +411,25 @@ function realSetup(ctx) {
     previewSourceStates.set(img, state)
     const desired = state.failed ? canonical : requested
     if (img.getAttribute('src') !== desired) img.src = desired
+  }
+
+  // Small previews of brand-new pictures. Lumiverse writes a thumbnail in
+  // place while it may already be serving it, and tells the browser to keep
+  // that answer for a year, so a picture fetched in that split second can stay
+  // broken. If one fails: ask again under a fresh address after a moment, then
+  // fall back to the full picture.
+  function setThumbSource(img, url, tier = 'sm') {
+    if (!img) return
+    const original = String(url || '')
+    const first = previewUrl(original, tier)
+    let tries = 0
+    img.onerror = () => {
+      tries++
+      if (tries === 1 && first !== original) setTimeout(() => { img.src = first + (first.includes('?') ? '&' : '?') + 'retry=' + Date.now() }, 1200)
+      else if (tries === 2 && img.getAttribute('src') !== original) img.src = original
+      else img.onerror = null
+    }
+    img.src = first
   }
 
   function refreshNativePreviewSources() {
@@ -5992,7 +6011,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       box.appendChild(Object.assign(document.createElement('div'), { className: 'ld-lib-face-wait', textContent: 'Drawing…' }))
     } else if (url) {
       const img = document.createElement('img')
-      img.src = previewUrl(url, 'sm'); img.alt = name + ' portrait'; img.loading = 'lazy'
+      setThumbSource(img, url); img.alt = name + ' portrait'; img.loading = 'lazy'
       img.onerror = () => { img.remove(); box.prepend(Object.assign(document.createElement('div'), { className: 'ld-lib-face-initial', textContent: (name || '?').trim().charAt(0).toUpperCase() })) }
       box.appendChild(img)
       box.appendChild(button('New', 'ld-lib-face-new', 'Draw a new portrait from the sheet as it is now'))
@@ -6270,7 +6289,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     const drawing = entry && portraitDrawing.has(kind + ':' + entry.id)
     if (drawing) faceBox.textContent = 'Drawing…'
     else if (entry && entry.portrait && entry.portrait.url) {
-      const img = document.createElement('img'); img.src = previewUrl(entry.portrait.url, 'sm'); img.alt = 'Portrait'
+      const img = document.createElement('img'); setThumbSource(img, entry.portrait.url); img.alt = 'Portrait'
       faceBox.appendChild(img)
     } else faceBox.textContent = entry ? 'No portrait yet' : 'Save first, then make a portrait'
     const side = document.createElement('div'); side.style.flex = '1'
@@ -6705,7 +6724,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     const url = item.portrait && item.portrait.url
     if (drawing) face.appendChild(Object.assign(document.createElement('div'), { className: 'ld-wall-wait', textContent: 'Drawing…' }))
     else if (url) {
-      const img = document.createElement('img'); img.src = previewUrl(url, 'sm'); img.alt = item.name || ''; img.loading = 'lazy'; img.draggable = false
+      const img = document.createElement('img'); setThumbSource(img, url); img.alt = item.name || ''; img.loading = 'lazy'; img.draggable = false
       face.appendChild(img)
     } else face.appendChild(Object.assign(document.createElement('div'), { className: 'ld-wall-initial', textContent: String(item.name || '?').trim().charAt(0).toUpperCase() }))
     const tips = sheetCheckup(item.profile || {}).tips
@@ -6754,7 +6773,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       grid.replaceChildren(...choices.filter(item => words.every(word => (String(item.name || '') + ' ' + libProfileText(item.profile)).toLowerCase().includes(word))).map(item => {
         const tile = document.createElement('button'); tile.type = 'button'; tile.className = 'ld-wall-pick'
         const face = document.createElement('div'); face.className = 'ld-wall-face ld-wall-face-small'
-        if (item.portrait && item.portrait.url) { const img = document.createElement('img'); img.src = previewUrl(item.portrait.url, 'sm'); img.alt = ''; face.appendChild(img) }
+        if (item.portrait && item.portrait.url) { const img = document.createElement('img'); setThumbSource(img, item.portrait.url); img.alt = ''; face.appendChild(img) }
         else face.appendChild(Object.assign(document.createElement('div'), { className: 'ld-wall-initial', textContent: String(item.name || '?').charAt(0).toUpperCase() }))
         tile.append(face, Object.assign(document.createElement('div'), { className: 'ld-wall-name', textContent: item.name || '' }))
         tile.addEventListener('click', () => { shade.remove(); wallLink(kind, item.id, story.key) })
@@ -8022,7 +8041,7 @@ ${entry.prompt || ''}`.trim()
       img.alt = item.alt || 'Picture'
       img.loading = 'lazy'
       img.decoding = 'async'
-      img.src = previewUrl(item.url, 'sm')
+      setThumbSource(img, item.url)
       thumb.appendChild(img)
       thumb.addEventListener('click', () => openPictureFromSheet(item))
       const go = document.createElement('button')
@@ -11123,7 +11142,7 @@ ${entry.prompt || ''}`.trim()
       const tile = document.createElement('div')
       tile.style.cssText = 'display:flex;flex-direction:column;gap:4px;position:relative'
       const img = document.createElement('img')
-      img.src = previewUrl(mark.url, 'sm')
+      setThumbSource(img, mark.url)
       img.alt = 'Marked picture'
       img.loading = 'lazy'
       img.style.cssText = 'width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:7px;cursor:pointer;background:rgba(127,127,127,.15)'
