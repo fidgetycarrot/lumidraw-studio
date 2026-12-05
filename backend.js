@@ -16659,12 +16659,36 @@ async function makePortrait(userId, kind, id) {
 const portraitQueue = []
 const portraitQueued = new Set()
 let portraitRunning = false
+// Work that outlives a call from another extension. When LumiCast (or Paige
+// through it) asks Lumi Studio for something, Lumiverse runs that request with
+// only the permissions both extensions share for it, and everything it starts
+// keeps that limit even after the request is done. A portrait queued from
+// there could not reach NovelAI ("cors_proxy permission not granted"). This
+// loop is started when Lumi Studio loads, outside any such request, and runs
+// handed-over work in its own context, with Lumi Studio's own permissions.
+const outsideJobs = []
+let wakeOutside = null
+;(async function outsideLoop() {
+  for (;;) {
+    while (outsideJobs.length) {
+      const job = outsideJobs.shift()
+      try { Promise.resolve(job()).catch(error => spindle.log.warn('[lumidraw] background job failed: ' + (error && error.message))) }
+      catch (error) { spindle.log.warn('[lumidraw] background job failed: ' + (error && error.message)) }
+    }
+    await new Promise(resolve => { wakeOutside = resolve })
+  }
+})()
+function runOutsideRequest(job) {
+  outsideJobs.push(job)
+  if (wakeOutside) { const wake = wakeOutside; wakeOutside = null; wake() }
+}
+
 function queuePortrait(userId, kind, id) {
   const key = kind + ':' + id
   if (portraitQueued.has(key)) return false
   portraitQueued.add(key)
   portraitQueue.push({ userId, kind, id, key })
-  runPortraitQueue()
+  runOutsideRequest(runPortraitQueue)
   return true
 }
 async function runPortraitQueue() {
@@ -16889,11 +16913,11 @@ async function guessStoryFor(userId, kind, id) {
 }
 function guessStoryLater(userId, kind, id) {
   if (!userId) return
-  setTimeout(() => {
+  runOutsideRequest(() => setTimeout(() => {
     guessStoryFor(userId, kind, id).then(story => {
       if (story) notifyFrontend(userId, 'library_story_guess', { kind, id, story: story.title })
     }).catch(error => spindle.log.warn('[lumidraw] story guess failed: ' + error.message))
-  }, 1500)
+  }, 1500))
 }
 
 // The first chat with a card whose story already has people linked to it gets
