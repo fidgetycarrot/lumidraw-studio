@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.48.0'
+  const EXTENSION_VERSION = '1.48.1'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -1230,7 +1230,7 @@ function realSetup(ctx) {
               </div>
               <div class="ld-nai-promptbox">
                 <div class="ld-nai-tabs"><button class="ld-nai-tab ld-active" data-tab="prompt">Prompt</button><button class="ld-nai-tab" data-tab="undesired">Undesired Content</button><button class="ld-nai-expand" title="Open this text full screen" aria-label="Open this text full screen">⛶</button></div>
-                <textarea class="ld-nai-prompt" data-ld-expandable="1" spellcheck="false" placeholder="Write your prompt here. Use “|” before each person."></textarea>
+                <textarea class="ld-nai-prompt" data-ld-expandable="1" spellcheck="false" placeholder="Write the scene first. Start each person on a new line with “Character:” or “|”."></textarea>
                 <textarea class="ld-nai-negative" data-ld-expandable="1" spellcheck="false" placeholder="What you do not want in the picture." style="display:none"></textarea>
               </div>
               <div class="ld-nai-line">
@@ -1247,6 +1247,7 @@ function realSetup(ctx) {
                   <label><span class="ld-label">Sampler</span><select class="ld-nai-sampler"></select></label>
                 </div>
               </details>
+              <div class="ld-help ld-nai-guidance-note" role="status" style="display:none"></div>
               <div class="ld-nai-line ld-nai-save-line">
                 <span class="ld-help">These settings are for Studio only.</span>
                 <button class="ld-btn ld-compact ld-nai-save-preset" title="Save these settings into the selected preset, so story pictures use them">Update preset</button>
@@ -1634,6 +1635,7 @@ gym = tank top, shorts | aliases: the gym"></textarea></div>
               <div><span class="ld-label">CFG</span><input class="ld-ed-cfg" type="number" step="0.5" min="0" /></div>
               <div class="ld-ed-shift-field" style="display:none"><span class="ld-label">Shift</span><input class="ld-ed-shift" type="number" step="0.5" min="0" /></div>
             </div>
+            <div class="ld-help ld-ed-guidance-note" role="status" style="display:none"></div>
             <div class="ld-ed-dtsettings-box" style="display:none;margin-top:7px">
               <span class="ld-label">Draw Things settings (optional)</span>
               <textarea class="ld-ed-dtsettings" rows="3" spellcheck="false" placeholder="Paste from Draw Things: settings panel, the … menu, Copy Configuration"></textarea>
@@ -7282,7 +7284,20 @@ ${entry.prompt || ''}`.trim()
     const id = String(model || 'nai-diffusion-5-full')
     return id === 'nai-diffusion-5-full-medium' ? { base: 'nai-diffusion-5-full', effort: 'medium' } : { base: id, effort: 'high' }
   }
+  // Guidance is user-controlled. Surface NovelAI's recommendation without
+  // changing imported settings or the seed and recipe used for a redraw.
+  function showNovelaiGuidance(editor) {
+    const input = $(editor ? '.ld-ed-cfg' : '.ld-nai-cfg')
+    const note = $(editor ? '.ld-ed-guidance-note' : '.ld-nai-guidance-note')
+    const high = (!editor || $('.ld-ed-backend').value === 'novelai') && Number(input.value) > 6
+    note.style.display = high ? '' : 'none'
+    note.textContent = high ? 'Guidance (CFG) is ' + input.value + '. NovelAI suggests starting around 5–6. Try 5 if shapes or colours look distorted.' : ''
+  }
+  $('.ld-nai-cfg').addEventListener('input', () => showNovelaiGuidance(false))
+  $('.ld-ed-cfg').addEventListener('input', () => showNovelaiGuidance(true))
+
   function naiSummary() {
+    showNovelaiGuidance(false)
     const steps = $('.ld-nai-steps').value || '28', cfg = $('.ld-nai-cfg').value || '5'
     const seed = $('.ld-nai-seed').value || 'random', sampler = $('.ld-nai-sampler').value || 'Euler Ancestral'
     const box = $('.ld-nai-summary')
@@ -10626,6 +10641,7 @@ ${entry.prompt || ''}`.trim()
 
   // Shows only the fields the chosen image app uses.
   function syncEditorRendererFields() {
+    showNovelaiGuidance(true)
     const nano = $('.ld-ed-backend').value === 'nanogpt'
     const cloud = $('.ld-ed-backend').value === 'dtcloud'
     const nai = $('.ld-ed-backend').value === 'novelai'
@@ -10930,6 +10946,7 @@ ${entry.prompt || ''}`.trim()
     populateSelect($('.ld-ed-sampler'), rendererCatalog(c).samplers, c.sampler || '', '— choose sampler —')
     $('.ld-ed-steps').value = c.steps !== undefined ? c.steps : ''
     $('.ld-ed-cfg').value = c.guidance_scale !== undefined ? c.guidance_scale : ''
+    showNovelaiGuidance(true)
     if ($('.ld-ed-shift')) $('.ld-ed-shift').value = c.shift !== undefined ? c.shift : ''
     if ($('.ld-ed-dtsettings')) { $('.ld-ed-dtsettings').value = c.dtSettings ? JSON.stringify(c.dtSettings) : ''; syncDtSettingsFields() }
     $('.ld-ed-w').value = c.width || ''

@@ -27298,7 +27298,19 @@ Rules for these fields:
 
 const NOVELAI_SCENE_RULES = `
 - Picture one camera angle. Use the closest framing that shows the action.
-  For conversation, use upper body unless hands, feet or surroundings matter.
+  For a group conversation prioritize faces and hands. Show the people
+  together from the waist up or mid-thigh up. If a small gesture below
+  the frame matters, use a separate detail shot when allowed. Only use
+  full body when the entire pose is the focus. Every prompt field must
+  describe what is visible in this shot.
+- Describe contact once in scene_summary using the final visible positions.
+  Keep each person's pose to their own stance. Avoid restating the same
+  contact as a tangled pose or a series of movements. Leave out earlier
+  touches that have ended. Never invent a lifted foot or bent leg.
+- Establish the surface supporting the action and the camera side first.
+  If several people share one bench, table or ledge, say which side each
+  person occupies and keep that single surface continuous. Put the background
+  beyond them. Keep objects on the camera side out of view.
 - "position" is from the viewer's perspective. For two people side by side
   use left and right. For three add center. For four use left, center-left,
   center-right and right. For an overlapping group, leave positions empty.
@@ -27308,8 +27320,8 @@ const NOVELAI_SCENE_RULES = `
   appearances, clothing colours, names of bystanders or camera directions.
 - "room" describes the visible background, indoors or outdoors, in up to
   25 words. Use the story's scale, materials and light. Place one or two
-  visible landmarks relative to each other, e.g. "A vaulted glass roof
-  spans the platform, with hazy hills beyond the tracks." Leave out people,
+  visible landmarks relative to the main surface and each other. Focus on
+  the visible wall or vista rather than listing the whole space. Leave out people,
   unrelated props and objects behind the camera. Describe off-camera light
   by its colour and direction. Leave room empty for a tight detail or
   scenery without people.
@@ -28645,7 +28657,10 @@ function simpleRemember(memory, compiled, messageId) {
     const entry = { ...before, name: subject.displayName, ref: subject.profile ? String(subject.profile.ref || '') : '',
       updatedAt: Date.now(), messageId: String(messageId || '') }
     if (subject.profile && subject.profile.libraryId) entry.libraryId = subject.profile.libraryId
-    if (subject.outfit.length && subject.sources.outfit !== 'included in the saved look') {
+    // The parser can supply only a visible sleeve or shoe for a detail shot.
+    // A crop is not evidence that other layers were removed.
+    const keepOutfit = compiled.cutaway === 'detail' && (before.outfit || []).length
+    if (!keepOutfit && subject.outfit.length && subject.sources.outfit !== 'included in the saved look') {
       const steady = simpleSteadyOutfit(subject.outfit)
       if (steady.length) entry.outfit = steady
     }
@@ -29882,7 +29897,8 @@ function compileNovelaiImage(image, ctx) {
   const calls = new Map()
   subjects.forEach((subject, index) => {
     const spot = layout[index].spot
-    const where = placed ? ' ' + directGroupPositionPhrase(spot.split(',')[0]) + (/\bback\b/.test(spot) ? ', further back' : /\bfront\b/.test(spot) ? ', in front' : '') : ''
+    const needsPosition = shorts.filter(word => word === shorts[index]).length > 1 || !boxes
+    const where = placed && needsPosition ? ' ' + directGroupPositionPhrase(spot.split(',')[0]) + (/\bback\b/.test(spot) ? ', further back' : /\bfront\b/.test(spot) ? ', in front' : '') : ''
     for (const form of formsOf(subject, index)) calls.set(form.toLowerCase(), 'the ' + shorts[index] + where)
   })
   const pov = compiled.parts.framing.some(tag => /\bpov\b/i.test(tag))
@@ -29913,7 +29929,9 @@ function compileNovelaiImage(image, ctx) {
     return text.replace(/\banother another\b/gi, 'another').replace(/\s+/g, ' ').trim()
   }).filter(Boolean)
 
-  // Who does what to whom.
+  // Body contact is best described once. A relational pose and a pair
+  // of invented action tags can turn one touch into several extra limbs.
+  const poses = new Map(subjects.map(s => [s, s.pose]))
   const tagsFor = new Map(subjects.map(subject => [subject, []]))
   const find = name => subjects.find(item => simpleKey(item.raw.name) === simpleKey(name))
   for (const act of image.interactions || []) {
@@ -29927,6 +29945,18 @@ function compileNovelaiImage(image, ctx) {
     const actor = find(rel.actor), target = find(rel.target)
     const tag = novelaiActionTag(rel.action)
     if (!actor || !target || actor === target || !tag || tag.split(' ').length > 5) continue
+    if (rel.targetPart && tag.includes(' ')) {
+      // Keep precise relative positions in the sentence. Only drop a pose
+      // when the same action is present in the sentence and the pose.
+      const verb = tag.split(' ')[0]
+      const action = new RegExp('\\b' + escapeRegExp(verb) + '(?:s|ed|ing)?\\b', 'i')
+      const part = simpleWords(rel.targetPart).pop()
+      if (part && simpleWords(summary).includes(part) && action.test(summary)) {
+        poses.set(actor, poses.get(actor).filter(pose => !(action.test(pose) && /\b(?:another|other|partner)\b/i.test(pose))))
+        notes.push(`Kept “${rel.action}” in the scene sentence without repeating it as paired action tags.`)
+        continue
+      }
+    }
     tagsFor.get(actor).push('source#' + tag)
     tagsFor.get(target).push('target#' + tag)
   }
@@ -29956,15 +29986,19 @@ function compileNovelaiImage(image, ctx) {
   }
 
   const count = /^(?:\d+(?:girls?|boys?|others?)|solo|no humans)$/i
+  const cropped = image.cutaway !== 'detail' && compiled.parts.framing.some(tag =>
+    /^(?:portrait|headshot|upper body|waist[- ]up(?: shot)?|cowboy shot|medium shot|bust shot)$/i.test(tag))
+  const feet = /\b(?:barefoot|toenails?|shoes?|sneakers?|boots?|socks?|sandals?|slippers?|high heels)\b/i
   const novelaiWardrobe = []
   const lines = ordered.map(({ subject, spot }) => {
     const phrase = feminine(subject) ? femboyed(subject.phrase) : subject.phrase
     const clean = tags => tags.filter(tag => tag && !count.test(tag))
+    const inFrame = tag => !cropped || !feet.test(tag)
     const row = {
       label: boxes ? `Character${placed ? ' (' + spot + ')' : ''}: ` : solo ? '' : '| ',
-      identity: clean([!solo && NOVELAI_COUNT_WORD[subject.count], phrase, ...subject.identity, ...(subject.shownAnatomy || [])]),
-      outfit: clean(subject.outfit),
-      action: clean([...unnamed([...subject.pose, ...subject.expression], subject), ...tagsFor.get(subject)]),
+      identity: clean([!solo && NOVELAI_COUNT_WORD[subject.count], phrase, ...subject.identity.filter(inFrame), ...(subject.shownAnatomy || [])]),
+      outfit: clean(subject.outfit.filter(inFrame)),
+      action: clean([...unnamed([...poses.get(subject), ...subject.expression], subject), ...tagsFor.get(subject)]),
     }
     if (subject.profile && subject.sources.outfit !== 'included in the saved look') {
       novelaiWardrobe.push({ ...row, ref: subject.profile.ref, name: subject.profile.anchor, libraryId: subject.profile.libraryId })
@@ -29975,12 +30009,19 @@ function compileNovelaiImage(image, ctx) {
     .filter(tag => tag && !count.test(tag) && !/^(?:safe|sensitive|general|questionable|explicit|nsfw)$/i.test(tag))
   if (!total || subjects.every(s => s.count === '1other')) header.push('no humans')
   if (['nsfw', 'explicit'].includes(image.rating)) header.push('nsfw')
+  const room = total && image.cutaway !== 'detail' && nameless(image.room)
+  // A visible detail already described in the room sentence only needs
+  // one mention. Keep the location, time and lighting tags.
+  const roomWords = new Set(simpleWords(room))
+  const setting = compiled.setting.filter(tag => {
+    const words = simpleWords(tag).filter(word => word.length > 2 && !['the', 'from', 'with', 'and'].includes(word))
+    return words.length < 2 || !words.every(word => roomWords.has(word))
+  })
   const main = [
     [...simpleCountLine(subjects), ...header].join(', '),
-    [...compiled.parts.framing, ...compiled.setting].join(', '),
+    [...compiled.parts.framing, ...setting].join(', '),
     summary && summary + '.',
   ].filter(Boolean)
-  const room = total && image.cutaway !== 'detail' && nameless(image.room)
   if (room && room !== summary) main.push(room + '.')
   if (solo) main.push(...lines)
   // In inline mode anything after the last pipe belongs to that person.

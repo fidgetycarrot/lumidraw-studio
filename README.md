@@ -4,13 +4,19 @@ Lumi Studio illustrates story messages in Lumiverse. It works with NovelAI, Draw
 
 ## Try a story with NovelAI V5 Full
 
-1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.0** includes the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
+1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.1** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
 2. In **Settings → Image apps**, connect NovelAI if needed. In **Presets**, pick **NovelAI**, **V5 Full (High effort)** and **Story characters → Automatic**. Save the preset and select it for the chat.
 3. In **Story**, choose **Only when I press Scan** or **Automatic after replies**. Under **More drawing options**, keep **Use the simple pipeline** enabled. Set the people limit high enough for the scene.
 4. Check **This chat** for the cast and the person you play. When two people share a first name, give each sheet a distinct full name. Put permanent traits under appearance and starting clothes in the default outfit.
 5. Try **Scan latest** on a passage with two people doing something together. To check an existing picture before spending on another render, open it and choose **Re-run parser (prompt only)**. An ordinary redraw reuses the old prompt.
 
 Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
+
+### Changes in 1.48.1
+
+The story parser now favors a closer view of conversations and describes where people are relative to shared furniture. When the scene sentence already describes a detailed gesture, the prompt builder checks for repeated directions in poses and action tags. A close-up of a sleeve or shoe preserves the previous outfit for the next shot.
+
+Studio and Presets flag high NovelAI guidance. Your saved settings stay unchanged. For a comparison, try **CFG 5** with the same seed, prompt and dimensions. [NovelAI's guidance documentation](https://docs.novelai.net/en/image/stepsguidance) suggests starting around 5–6. Save the preset before scanning a new message.
 
 ## Fix a recurring mistake
 

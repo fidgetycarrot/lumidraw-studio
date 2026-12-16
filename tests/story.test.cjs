@@ -333,3 +333,45 @@ test('Spindle entry points, version and starter style match', () => {
   assert.ok(frontend.includes("NOVELAI_DEFAULT_STYLE_UI = '" + style + "'"))
   assert.doesNotMatch(style, /backlighting|depth of field/)
 })
+
+test('a partial detail reply does not replace the complete wardrobe from the preceding shot', () => {
+  const first = draw()
+  const second = draw({ cutaway: 'detail', scene_summary: 'Mira West straightens a sleeve.',
+    subjects: [{ name: west.anchor, outfit: ['green shirt'] }] }, { memory: first.memory })
+  assert.deepEqual(second.memory.people['ref:character'].outfit, right.outfit)
+  const next = draw({ subjects: [{ name: west.anchor }] }, { memory: second.memory })
+  assert.match(next.prompt, /black jeans/)
+})
+test('a detailed gesture in the sentence does not generate three extra limb directions', () => {
+  const actor = { ...right, pose: ["arm linked with another's arm", 'standing'] }
+  const target = { ...left, name: 'Jules', count: '1boy', outfit: ['grey jacket'] }
+  const result = draw({
+    subjects: [actor, target], scene_summary: "Mira West links her arm through Jules's elbow.",
+    relations: [{ actor: west.anchor, action: 'links arm through', target: 'Jules', target_part: 'elbow' }],
+  })
+  assert.match(result.payload.input, /links her arm through the man's elbow/i)
+  assert.doesNotMatch(result.prompt, /#link|linked with/)
+  assert.match(result.prompt, /standing/)
+})
+test('cropped prompts omit footwear but keep it available for the next full shot', () => {
+  const character = { ...west, appearance: ['black hair', 'red toenail polish'] }
+  const scene = { subjects: [{ ...right, outfit: ['green shirt', 'black jeans', 'yellow boots'] }] }
+  const first = draw({ ...scene, framing: ['cowboy shot'] }, { profiles: { character } })
+  assert.doesNotMatch(first.prompt, /boots|toenail/)
+  const next = draw({ subjects: [{ name: west.anchor }], framing: ['full body'] }, { profiles: { character }, memory: first.memory })
+  assert.match(next.prompt, /yellow boots/)
+  assert.match(next.prompt, /toenail/)
+})
+test('the room describes visible landmarks once and guidance remains user-controlled', () => {
+  const result = draw({ ...pair, setting: ['train station', 'iron arch', 'daylight'],
+    room: 'An iron arch spans the platform.' }, { config: { guidance_scale: 14 } })
+  assert.equal(result.params.scale, 14)
+  assert.equal(result.payload.input.match(/iron arch/gi).length, 1)
+  assert.match(result.payload.input, /train station, daylight/)
+})
+test('a repeated verb alone does not suppress a separate contact', () => {
+  const result = draw({ ...pair, scene_summary: 'Mira West brushes dust off a shelf.',
+    relations: [{ actor: west.anchor, action: 'brushes hand against', target: lee.anchor, target_part: 'arm' }] })
+  assert.match(result.prompt, /source#brush hand/)
+  assert.match(result.prompt, /target#brush hand/)
+})
