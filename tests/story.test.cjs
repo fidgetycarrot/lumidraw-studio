@@ -434,3 +434,45 @@ test('guidance comparison rejects altered requests, unknown sources and out-of-r
   assert.throws(() => api.guidanceComparison([{ ...entry, negativePrompt: 'changed' }], url), /reproduced/)
   assert.throws(() => api.guidanceComparison([...Array(79).fill({}), entry], url), /space/)
 })
+
+test('a new place does not force a wide NovelAI shot and retries omit rejected captions', () => {
+  const story = api.buildSimpleInstruction(profiles, empty(), null, { novelai: true })
+  assert.doesNotMatch(story, /frame it wide enough/)
+  assert.match(story, /first visit, frame people for the action/)
+  assert.match(api.buildSimpleInstruction(profiles, empty(), null, {}), /frame it wide enough/)
+  const retry = api.novelaiRetryInstruction('2girls, watercolor\nfull body, from above, train station\nCharacter (left): red hat, bent leg', 1)
+  assert.match(retry, /full body, from above/)
+  assert.doesNotMatch(retry, /watercolor|station|red hat|bent leg/)
+})
+test('a conversation crop keeps hidden clothing and markings off camera even after outfit edits', () => {
+  const character = { ...west, appearance: ['black hair', 'scar on leg', 'tattoo on ankle', 'small cheek scar'] }
+  const scene = { ...pair, framing: ['upper body', 'front view'],
+    subjects: [{ ...right, pose: ['standing', 'weight on one leg'], outfit: [...right.outfit, 'red sneakers'] }, left],
+    relations: [...pair.relations, { actor: lee.anchor, action: 'taps', target: west.anchor, target_part: 'foot' }] }
+  const result = draw(scene, { profiles: { ...profiles, character } })
+  assert.match(result.prompt, /upper body/)
+  assert.match(result.prompt, /small cheek scar.*green shirt.*standing.*source#hand book/)
+  assert.doesNotMatch(result.prompt, /leg|ankle|foot|#tap|jeans|sneakers|full body/)
+  const corrected = api.applyImageOutfitCorrections(result.prompt, api.simpleSceneWardrobe(result), profiles,
+    { character: ['gold jacket', 'red jeans', 'brown shoes'] })
+  assert.match(corrected.prompt, /gold jacket/)
+  assert.doesNotMatch(corrected.prompt, /jeans|shoes/)
+  assert.deepEqual(corrected.scene.wardrobeSnapshot.character, ['gold jacket', 'red jeans', 'brown shoes'])
+  const next = draw({ subjects: [{ name: west.anchor }], framing: ['full body'] },
+    { memory: result.memory, profiles: { ...profiles, character } })
+  assert.match(next.prompt, /scar on leg.*tattoo on ankle.*black jeans.*red sneakers/)
+})
+test('mid-thigh views keep trousers and an intentional leg action stays visible', () => {
+  const subjects = [{ ...right, pose: ['standing', 'weight on one leg'] }, left]
+  const medium = draw({ ...pair, subjects, framing: ['cowboy shot'] })
+  assert.match(medium.prompt, /black jeans/)
+  assert.doesNotMatch(medium.prompt, /weight on one leg/)
+  const action = { subjects, framing: ['full body'], scene_summary: 'Mira Lee checks Mira West’s ankle.',
+    relations: [{ actor: lee.anchor, action: 'checks', target: west.anchor, target_part: 'ankle' }] }
+  const result = draw(action)
+  assert.match(result.prompt, /ankle/)
+  assert.match(result.prompt, /standing/)
+  assert.doesNotMatch(result.prompt, /weight on one leg/)
+  assert.match(draw({ ...action, anchor: 'she balances on one leg' }).prompt, /weight on one leg/)
+  assert.match(draw({ ...action, cutaway: 'detail', framing: ['close-up'] }).prompt, /ankle/)
+})

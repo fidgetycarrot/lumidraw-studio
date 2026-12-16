@@ -19482,7 +19482,7 @@ function applyImageOutfitCorrections(prompt, sceneInput, profiles, corrections) 
       const previous = novelaiCharacterLine(row)
       const hits = lines.map((line, index) => line === previous || line === novelaiWeights(previous) ? index : -1).filter(i => i >= 0)
       if (hits.length !== 1) throw new Error('The character line changed or is ambiguous. Re-run the parser before correcting this outfit.')
-      const next = { ...row, outfit: outfit.slice() }
+      const next = { ...row, outfit: novelaiOutfitInFrame(outfit, row.crop) }
       lines[hits[0]] = novelaiCharacterLine(next)
       updated[updated.indexOf(row)] = next
       scene.wardrobeSnapshot[ref] = outfit.slice()
@@ -26889,10 +26889,12 @@ THE PLACE — kept the same every time the story returns to it.
   an image model draws those words as a house in the picture.
 - For a place in KNOWN PLACES, leave "looks" empty. Use the saved surfaces and colours as reference for what is visible now.
 - Include the current light, weather and time of day in "setting" when visible.
-- The first picture in a place the story has just described (not in KNOWN
+${novelai ? `- Even on a first visit, frame people for the action. Establish a new room
+  with a background landmark in "room". Reserve a wide establishing shot
+  for a picture about the place itself.` : `- The first picture in a place the story has just described (not in KNOWN
   PLACES): frame it wide enough for the room to show ("full body" or "wide
   shot"), not a tight crop on the people. The story spent words on the room;
-  the picture should too.
+  the picture should too.`}
 
 THINGS THAT MATTER — kept the same every time they are shown.
 - "things": up to 2 objects the story turns on that are clearly visible in this
@@ -27337,20 +27339,20 @@ Rules for these fields:
 `
 
 const NOVELAI_SCENE_RULES = `
-- Picture one camera angle. Use the closest framing that shows the action.
-  For a group conversation prioritize faces and hands. Show the people
-  together from the waist up or mid-thigh up. If a small gesture below
-  the frame matters, use a separate detail shot when allowed. Only use
-  full body when the entire pose is the focus. Every prompt field must
-  describe what is visible in this shot.
-- Describe contact once in scene_summary using the final visible positions.
-  Keep each person's pose to their own stance. Avoid restating the same
-  contact as a tangled pose or a series of movements. Leave out earlier
-  touches that have ended. Never invent a lifted foot or bent leg.
-- Establish the surface supporting the action and the camera side first.
-  If several people share one bench, table or ledge, say which side each
-  person occupies and keep that single surface continuous. Put the background
-  beyond them. Keep objects on the camera side out of view.
+- For conversation choose "upper body" for faces or "cowboy shot" for
+  faces and hands down to mid-thigh. A wide aspect ratio fits more people
+  side by side at the same distance. Use "full body" for a whole-body action.
+- Freeze the instant in "anchor". If a person sits down, then reaches for
+  someone, pick one instant. For a group exchange show who is seated, who
+  stands and where they look. Leave incidental touches below the frame out
+  of scene_summary, pose and relations. Keep outfits complete for memory.
+- For contact show the visible result once in scene_summary. Each pose
+  gives only that person's stance. Only shift someone's weight or raise a
+  limb if the passage shows them doing it.
+- Use one viewpoint. When several people are side by side at a surface,
+  specify a single continuous edge. Say who sits on it and who stands
+  beside it. Put the background behind them. For example, "A tiled wall
+  rises behind the long wooden bench, with a station sign above it."
 - "position" is from the viewer's perspective. For two people side by side
   use left and right. For three add center. For four use left, center-left,
   center-right and right. For an overlapping group, leave positions empty.
@@ -27361,7 +27363,7 @@ const NOVELAI_SCENE_RULES = `
 - "room" describes the visible background, indoors or outdoors, in up to
   25 words. Use the story's scale, materials and light. Place one or two
   visible landmarks relative to the main surface and each other. Focus on
-  the visible wall or vista rather than listing the whole space. Leave out people,
+  the visible wall or vista. Omit the floor in an upper-body view. Leave out people,
   unrelated props and objects behind the camera. Describe off-camera light
   by its colour and direction. Leave room empty for a tight detail or
   scenery without people.
@@ -28746,7 +28748,9 @@ async function simpleParse({ userId, settings, preset, messages, targetIndex, ta
     moss: mossFields || presetPromptStyle(preset) === 'moss', novelai: novelaiFields || presetUsesNovelai(preset), setting: presetSetting(preset),
     scenery: presetPlacePictures(preset) })
   if (retry) {
-    instruction += `\n\nRETRY ${retry.attempt}: the user rejected this prompt. Pick a meaningfully different moment or framing if the passage supports one:\n${retry.previousPrompt.slice(0, 1500)}`
+    instruction += (novelaiFields || presetUsesNovelai(preset))
+      ? novelaiRetryInstruction(retry.previousPrompt, retry.attempt)
+      : `\n\nRETRY ${retry.attempt}: the user rejected this prompt. Pick a meaningfully different moment or framing if the passage supports one:\n${retry.previousPrompt.slice(0, 1500)}`
   }
   const report = {}
   const startedAt = Date.now()
@@ -29889,10 +29893,47 @@ function novelaiActionTag(action) {
   return [base, ...rest].join(' ')
 }
 
+// A rejected prompt can be longer than the passage and repeat the very
+// pose we want reconsidered. Give the parser only the previous camera.
+function novelaiRetryInstruction(prompt, attempt) {
+  const shots = simpleTags(prompt, 100).filter(tag =>
+    /^(?:portrait|upper body|cowboy shot|full body|wide shot|close-up|pov|front view|from (?:above|below|side|behind))$/i.test(tag))
+  const previous = shots.length ? ' Previous framing was ' + shots.join(', ') + '.' : ''
+  return `\n\nRETRY ${attempt}.${previous} Choose a fresh view from the passage. For a group conversation try a closer view of the faces and hands. Keep who is present and what they wear consistent with that instant.`
+}
+
+// Crop only the text sent to NovelAI. The full wardrobe stays available
+// for the next shot and for corrections in the viewer.
+const NOVELAI_BELOW_FRAME = /\b(?:knees?|calf|calves|shins?|ankles?|feet|foot|toes?|toenails?|barefoot|shoes?|sneakers?|boots?|socks?|sandals?|slippers?|high heels)\b/i
+const NOVELAI_LEG_DETAIL = /\b(?:legs?|thighs?)\b/i
+const novelaiLowerCue = text => NOVELAI_BELOW_FRAME.test(text) || NOVELAI_LEG_DETAIL.test(text)
+function novelaiCrop(image) {
+  const action = image.scene_summary || image.shot
+  if (action && novelaiLowerCue(action.replace(/\bfeet (?:apart|away|tall)\b/gi, ''))) return ''
+  if (image.cutaway === 'detail' || image.framing.some(t => /^(?:full[- ]body|wide shot|lower body|feet focus)$/i.test(t))) return ''
+  if (image.framing.some(t => /^(?:portrait|headshot|upper body|waist[- ]up(?: shot)?|medium shot|bust shot)$/i.test(t))) return 'waist'
+  return image.framing.some(t => /^cowboy shot$/i.test(t)) ? 'thigh' : ''
+}
+
+function novelaiOutfitInFrame(tags, crop) {
+  if (!crop) return tags.slice()
+  return tags.filter(tag => SIMPLE_TOP_WEAR_RE.test(tag) || SIMPLE_FULL_WEAR_RE.test(tag) ||
+    (SIMPLE_BOTTOM_WEAR_RE.test(tag) ? crop !== 'waist' : !NOVELAI_BELOW_FRAME.test(tag)))
+}
+
 function compileNovelaiImage(image, ctx) {
-  const compiled = compileSimpleImage(image, ctx)
+  const crop = novelaiCrop(image)
+  // An incidental relation must not widen a complete upper-body scene.
+  const allRelations = image.relations || []
+  const relations = crop && (image.scene_summary || image.shot)
+    ? allRelations.filter(rel => !novelaiLowerCue(rel.action + ' ' + rel.targetPart)) : allRelations
+  const compiled = compileSimpleImage({ ...image, relations }, ctx)
   const { subjects } = compiled
   const notes = compiled.debug.notes
+  if (relations.length < allRelations.length) {
+    compiled.debug.parsed.relations = allRelations
+    notes.push('Left offscreen contact out of this view.')
+  }
   const total = subjects.length
   const config = ctx.preset.config
   const auto = typeof config.novelaiBoxes !== 'boolean' && /diffusion-5/.test(config.model || NOVELAI_DEFAULT_MODEL)
@@ -29971,7 +30012,8 @@ function compileNovelaiImage(image, ctx) {
 
   // Body contact is best described once. A relational pose and a pair
   // of invented action tags can turn one touch into several extra limbs.
-  const poses = new Map(subjects.map(s => [s, s.pose]))
+  const poses = new Map(subjects.map(s => [s, s.pose.filter(tag =>
+    !crop || !novelaiLowerCue(tag))]))
   const tagsFor = new Map(subjects.map(subject => [subject, []]))
   const find = name => subjects.find(item => simpleKey(item.raw.name) === simpleKey(name))
   for (const act of image.interactions || []) {
@@ -29981,10 +30023,16 @@ function compileNovelaiImage(image, ctx) {
     if (act.act === 'kissing') { tagsFor.get(actor).push('mutual#' + tag); tagsFor.get(recipient).push('mutual#' + tag) }
     else { tagsFor.get(actor).push('source#' + tag); tagsFor.get(recipient).push('target#' + tag) }
   }
-  for (const rel of image.relations || []) {
+  for (const rel of relations) {
     const actor = find(rel.actor), target = find(rel.target)
     const tag = novelaiActionTag(rel.action)
     if (!actor || !target || actor === target || !tag || tag.split(' ').length > 5) continue
+    // Contact with a standing person's leg does not require that person
+    // to balance on one leg. Keep an explicitly described balance pose.
+    if (/\b(?:leg|ankle|calf|shin|knee|foot)\b/i.test(rel.targetPart) &&
+        !/\b(?:weight|balanc\w*|one leg|limp\w*)\b/i.test(image.anchor + ' ' + summary)) {
+      poses.set(target, poses.get(target).filter(pose => !/^weight on (?:one|a single) leg$/i.test(pose)))
+    }
     if (rel.targetPart && tag.includes(' ')) {
       // Keep precise relative positions in the sentence. Only drop a pose
       // when the same action is present in the sentence and the pose.
@@ -30026,18 +30074,18 @@ function compileNovelaiImage(image, ctx) {
   }
 
   const count = /^(?:\d+(?:girls?|boys?|others?)|solo|no humans)$/i
-  const cropped = image.cutaway !== 'detail' && compiled.parts.framing.some(tag =>
-    /^(?:portrait|headshot|upper body|waist[- ]up(?: shot)?|cowboy shot|medium shot|bust shot)$/i.test(tag))
-  const feet = /\b(?:barefoot|toenails?|shoes?|sneakers?|boots?|socks?|sandals?|slippers?|high heels)\b/i
+  const inFrame = tag => !crop ||
+    !(NOVELAI_BELOW_FRAME.test(tag) || (NOVELAI_LEG_DETAIL.test(tag) &&
+      (crop === 'waist' || /\b(?:scar\w*|tattoo\w*|brace|bandage\w*)\b/i.test(tag))))
   const novelaiWardrobe = []
   const lines = ordered.map(({ subject, spot }) => {
     const phrase = feminine(subject) ? femboyed(subject.phrase) : subject.phrase
     const clean = tags => tags.filter(tag => tag && !count.test(tag))
-    const inFrame = tag => !cropped || !feet.test(tag)
     const row = {
       label: boxes ? `Character${placed ? ' (' + spot + ')' : ''}: ` : solo ? '' : '| ',
       identity: clean([!solo && NOVELAI_COUNT_WORD[subject.count], phrase, ...subject.identity.filter(inFrame), ...(subject.shownAnatomy || [])]),
-      outfit: clean(subject.outfit.filter(inFrame)),
+      crop,
+      outfit: clean(novelaiOutfitInFrame(subject.outfit, crop)),
       action: clean([...unnamed([...poses.get(subject), ...subject.expression], subject), ...tagsFor.get(subject)]),
     }
     if (subject.profile && subject.sources.outfit !== 'included in the saved look') {

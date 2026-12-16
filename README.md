@@ -4,13 +4,19 @@ Lumi Studio illustrates story messages in Lumiverse. It works with NovelAI, Draw
 
 ## Try a story with NovelAI V5 Full
 
-1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.3** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
+1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.4** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
 2. In **Settings → Image apps**, connect NovelAI if needed. In **Presets**, pick **NovelAI**, **V5 Full (High effort)** and **Story characters → Automatic**. Save the preset and select it for the chat.
 3. In **Story**, choose **Only when I press Scan** or **Automatic after replies**. Under **More drawing options**, keep **Use the simple pipeline** enabled. Set the people limit high enough for the scene.
 4. Check **This chat** for the cast and the person you play. When two people share a first name, give each sheet a distinct full name. Put permanent traits under appearance and starting clothes in the default outfit.
 5. Try **Scan latest** on a passage with two people doing something together. To check an existing picture before spending on another render, open it and choose **Re-run parser (prompt only)**. An ordinary redraw reuses the old prompt.
 
 Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
+
+### Framing conversations in 1.48.4
+
+The NovelAI story parser can introduce a new room with a background detail while keeping the group close. A wide image can still show people from the waist up. The prompt builder omits offscreen clothing and leg cues in closer views while keeping the full outfit in memory. Full-body actions and detail shots can still show those features.
+
+To change a composition, use **Re-run parser (prompt only)** on the original story picture. Lumi gives the parser the previous camera angle and framing so it can try a different view without copying the rejected caption. A redraw or guidance comparison keeps the old prompt.
 
 ### Compare guidance in 1.48.3
 
