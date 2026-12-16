@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.48.1'
+  const EXTENSION_VERSION = '1.48.2'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -2794,9 +2794,9 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     const storyAnimaBox = make('div', 'ld-story-anima-box')
     const promptGrid = make('div', 'ld-reset-grid')
     promptGrid.appendChild(field('Quality tags (always included)', storyQuality))
-    promptGrid.appendChild(field('Negative prompt (Anima)', storyNegative))
-    promptGrid.appendChild(field('Prompt prefix', storyPrefix))
-    promptGrid.appendChild(field('End of prompt', storyEnd))
+    promptGrid.appendChild(field('Negative prompt', storyNegative))
+    promptGrid.appendChild(field('Prompt prefix (shared across presets)', storyPrefix))
+    promptGrid.appendChild(field('End of prompt (shared across presets)', storyEnd))
     storyAnimaBox.appendChild(promptGrid)
     const artistInput = $('.ld-artist-index')
     if (artistInput) {
@@ -2807,6 +2807,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
         $('[data-act="artist-clear"]'),
       ].filter(Boolean)
       const artist = details('Anima artist list', 'Optional. Checks that your @artist tags are names Anima knows.')
+      artist.el.classList.add('ld-story-anima-artists')
       artist.el.style.marginTop = '8px'
       artist.body.appendChild(artistInput)
       artist.body.appendChild(inline(...artistButtons))
@@ -4094,7 +4095,17 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     }
     if (mossBox) mossBox.style.display = isMoss ? '' : 'none'
     if (animaBox) animaBox.style.display = isMoss ? 'none' : ''
-    if (subtitle) {
+    const nai = p && usesNovelai(p.config)
+    const artists = $('.ld-story-anima-artists')
+    if (artists) artists.hidden = !!nai
+    if (subtitle && nai && !isMoss) {
+      const id = p.config.model || NOVELAI_MODEL
+      const model = novelaiCatalog.models.find(item => item.file === id)
+      const raw = p.config.guidance_scale
+      const cfg = raw !== '' && Number.isFinite(Number(raw)) ? Number(raw) : NOVELAI_START.guidance_scale
+      subtitle.textContent = `NovelAI · ${model ? model.name : id} · “${p.name}” · CFG ${cfg}` +
+        (cfg > 6 ? ' · For a comparison, try CFG 5 in Presets.' : '')
+    } else if (subtitle) {
       subtitle.textContent = isMoss
         ? `MOSS preset “${p.name}” — what you see in the boxes below is sent word-for-word.`
         : p
