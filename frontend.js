@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.48.2'
+  const EXTENSION_VERSION = '1.48.3'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -1270,6 +1270,7 @@ function realSetup(ctx) {
             <div class="ld-nai-bar">
               <span class="ld-nai-meta"></span>
               <span class="ld-nai-actions">
+                <button class="ld-btn ld-compact ld-nai-compare" style="display:none">Compare at CFG 5…</button>
                 <button class="ld-btn ld-compact ld-nai-use-seed" title="Use this picture's seed for the next one">Reuse seed</button>
                 <button class="ld-btn ld-compact ld-nai-use-prompt" title="Put this picture's prompt in the prompt box">Use prompt</button>
                 <button class="ld-btn ld-compact ld-nai-to-chat" title="Add a copy of this picture to the latest story message">Add to chat</button>
@@ -7350,6 +7351,10 @@ ${entry.prompt || ''}`.trim()
     const items = naiItems()
     return items.find(item => item.image.url === naiSelected) || items[0] || null
   }
+  function naiComparisonPartner(item) {
+    const url = item.entry.guidanceOriginal
+    return naiItems().find(other => url ? other.image.url === url : other.entry.guidanceOriginal === item.image.url)
+  }
   function renderNaiStage() {
     if (!naiOn) return
     const item = naiCurrent()
@@ -7357,13 +7362,18 @@ ${entry.prompt || ''}`.trim()
     $('.ld-nai-empty').style.display = item ? 'none' : ''
     img.style.display = item ? '' : 'none'
     for (const b of dom.queryAll('.ld-nai-actions button, .ld-nai-toolbar button')) b.disabled = !item
+    const compare = $('.ld-nai-compare')
+    const partner = item && naiComparisonPartner(item)
+    compare.style.display = partner || item?.entry.compareFromCfg ? '' : 'none'
+    compare.textContent = !partner ? 'Compare at CFG 5…' : item.entry.guidanceOriginal ? 'Show original' : 'Show CFG 5'
     if (!item) { $('.ld-nai-meta').textContent = ''; return }
     naiSelected = item.image.url
     if (img.dataset.lumidrawOriginalUrl !== item.image.url) setPreviewImageSource(img, item.image.url, 'lg')
     const e = item.entry || {}
     const cfg = e.recipe && e.recipe.config || {}
     const size = cfg.width && cfg.height ? cfg.width + ' × ' + cfg.height : ''
-    $('.ld-nai-meta').textContent = [size, e.seed !== undefined && e.seed !== 'random' ? 'seed ' + e.seed : '', e.enhancedFrom ? 'enhanced' : '',
+    const guidance = e.backend === 'novelai' ? (e.compareFromCfg ?? cfg.guidance_scale) : null
+    $('.ld-nai-meta').textContent = [size, guidance != null ? 'CFG ' + guidance : '', e.seed !== undefined && e.seed !== 'random' ? 'seed ' + e.seed : '', e.enhancedFrom ? 'enhanced' : '',
       e.durationMs ? (e.durationMs / 1000).toFixed(1) + 's' : ''].filter(Boolean).join(' · ')
     for (const [url, button] of naiThumbs) button.classList.toggle('ld-active', url === naiSelected)
   }
@@ -7477,6 +7487,37 @@ ${entry.prompt || ''}`.trim()
   $('.ld-nai-generate').addEventListener('click', () => naiGenerate())
   $('.ld-nai-prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) { event.preventDefault(); naiGenerate() } })
   // Picture actions.
+  $('.ld-nai-compare').addEventListener('click', async () => {
+    const item = naiCurrent()
+    if (!item || busy) return
+    const partner = naiComparisonPartner(item)
+    if (partner) {
+      naiSelected = partner.image.url
+      renderNaiStage()
+      return
+    }
+    if (!item.entry.compareFromCfg || !window.confirm(
+      `Generate one V5 Full picture with CFG 5 instead of ${item.entry.compareFromCfg}?\n\n` +
+      'The original prompt, seed and other settings stay the same. The copy goes to History. Your chat and presets stay unchanged.\n\n' +
+      (history.length >= 80 ? 'History is full. The oldest entry will drop out and its image may be deleted if unused.\n\n' : '') +
+      'This fits normal Opus limits. Lumi cannot verify your plan or the Anlas price.')) return
+    busy = true
+    const button = $('.ld-nai-generate')
+    button.disabled = true
+    setStatus('.ld-nai-status', 'Generating the CFG 5 comparison…')
+    try {
+      const res = await call('compare_novelai_guidance', { imageUrl: item.image.url }, 630000)
+      history = res.history
+      naiSelected = selectedOutputUrl = res.entry.images[0].url
+      renderHistory()
+      setStatus('.ld-nai-status', 'Comparison saved. Switch between the two pictures below the image.', 'good')
+    } catch (error) {
+      setStatus('.ld-nai-status', error.message, 'err')
+    } finally {
+      busy = false
+      button.disabled = false
+    }
+  })
   $('.ld-nai-img').addEventListener('click', () => { if (naiSelected) openLightbox(naiSelected) })
   $('.ld-nai-open').addEventListener('click', () => { if (naiSelected) openLightbox(naiSelected) })
   $('.ld-nai-use-seed').addEventListener('click', () => {

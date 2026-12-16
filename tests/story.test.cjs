@@ -7,7 +7,7 @@ const path = require('node:path')
 // Load the actual Spindle entry point. Stubs cannot reach a network or a real chat.
 const db = {}
 const api = { Buffer, setTimeout, clearTimeout, spindle: {
-  onFrontendMessage() {}, log: { info() {}, warn() {}, error() {} },
+  onFrontendMessage(handler) { this.receive = handler }, log: { info() {}, warn() {}, error() {} },
   storage: {
     async getJson(key, options) { return structuredClone(db[key] ?? options.fallback) },
     async setJson(key, value) { db[key] = structuredClone(value) },
@@ -374,4 +374,63 @@ test('a repeated verb alone does not suppress a separate contact', () => {
     relations: [{ actor: west.anchor, action: 'brushes hand against', target: lee.anchor, target_part: 'arm' }] })
   assert.match(result.prompt, /source#brush hand/)
   assert.match(result.prompt, /target#brush hand/)
+})
+
+function comparisonFixture() {
+  const recipe = { config: { ...config, guidance_scale: 12, width: 1216, height: 832, steps: 28, sampler: 'DPM++ 2M SDE' } }
+  const { payload } = draw(pair, recipe)
+  return { backend: 'novelai', recipe, images: [{ url: 'fixture-original' }], generationRequest: payload,
+    prompt: payload.prompt, negativePrompt: payload.negative_prompt, seed: payload.seed }
+}
+
+test('guidance comparison changes only scale and saves a separate Studio image', async t => {
+  const entry = comparisonFixture()
+  const original = structuredClone(entry)
+  const preview = api.historyPreview(entry)
+  assert.equal(preview.compareFromCfg, 12)
+  assert.equal(preview.generationRequest, undefined)
+  const requests = [], replies = []
+  const host = api.spindle
+  const restore = { ...host }
+  const oldHistory = db['history.json']
+  db['history.json'] = [entry]
+  t.after(() => {
+    db['history.json'] = oldHistory
+    for (const key of Object.keys(host)) if (!(key in restore)) delete host[key]
+    Object.assign(host, restore)
+  })
+  host.sendToFrontend = msg => replies.push(structuredClone(msg))
+  host.enclave = { get: () => 'stub', put() {}, delete() {} }
+  host.images = { upload: async () => ({ id: 'copy', url: 'fixture-copy' }) }
+  host.cors = (url, options) => {
+    requests.push(JSON.parse(options.body))
+    return { status: 200, body: 'data: {"event_type":"final","image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}\n' }
+  }
+  await host.receive({ type: 'compare_novelai_guidance', imageUrl: entry.images[0].url,
+    seed: 1, config: {}, prompt: 'unrelated draft', enhance: { image: 'ignored' } }, 'fixture')
+  const reply = replies.at(-1)
+  assert.ok(reply.ok, reply.error)
+  const { input, model, action, parameters } = entry.generationRequest
+  assert.deepEqual(requests, [{ input, model, action, parameters: { ...parameters, scale: 5 } }])
+  assert.equal(reply.history.length, 2)
+  assert.equal(reply.entry.guidanceOriginal, 'fixture-original')
+  assert.equal(reply.entry.recipe.config.guidance_scale, 5)
+  assert.equal(reply.entry.origin, undefined)
+  assert.deepEqual(db['history.json'][1], original)
+})
+
+test('guidance comparison rejects altered requests, unknown sources and out-of-range renders', () => {
+  const entry = comparisonFixture()
+  const url = entry.images[0].url
+  for (const fields of [{ scale: 5 }, { steps: 29 }, { n_samples: 2 }, { width: 2048 }, { seed: -1 }]) {
+    const other = structuredClone(entry)
+    Object.assign(other.generationRequest.parameters, fields)
+    assert.throws(() => api.guidanceComparison([other], url), /eligible/)
+    assert.equal(api.historyPreview(other).compareFromCfg, undefined)
+  }
+  assert.throws(() => api.guidanceComparison([], url), /eligible/)
+  assert.throws(() => api.guidanceComparison([{ ...entry, enhancedFrom: 'other' }], url), /eligible/)
+  assert.throws(() => api.guidanceComparison([{ ...entry, prompt: 'changed' }], url), /reproduced/)
+  assert.throws(() => api.guidanceComparison([{ ...entry, negativePrompt: 'changed' }], url), /reproduced/)
+  assert.throws(() => api.guidanceComparison([...Array(79).fill({}), entry], url), /space/)
 })

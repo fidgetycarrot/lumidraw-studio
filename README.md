@@ -4,13 +4,19 @@ Lumi Studio illustrates story messages in Lumiverse. It works with NovelAI, Draw
 
 ## Try a story with NovelAI V5 Full
 
-1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.2** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
+1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.3** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
 2. In **Settings → Image apps**, connect NovelAI if needed. In **Presets**, pick **NovelAI**, **V5 Full (High effort)** and **Story characters → Automatic**. Save the preset and select it for the chat.
 3. In **Story**, choose **Only when I press Scan** or **Automatic after replies**. Under **More drawing options**, keep **Use the simple pipeline** enabled. Set the people limit high enough for the scene.
 4. Check **This chat** for the cast and the person you play. When two people share a first name, give each sheet a distinct full name. Put permanent traits under appearance and starting clothes in the default outfit.
 5. Try **Scan latest** on a passage with two people doing something together. To check an existing picture before spending on another render, open it and choose **Re-run parser (prompt only)**. An ordinary redraw reuses the old prompt.
 
 Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
+
+### Compare guidance in 1.48.3
+
+In **Studio → History**, select a high-guidance V5 Full picture and choose **Compare at CFG 5…**. Confirm once to send a single request through Lumi Studio’s saved NovelAI connection. Lumi checks that only the guidance differs from the original request. It keeps the original prompt, including any older parser choices. Your Story preset, Studio draft and chat stay unchanged.
+
+Use **Show original** and **Show CFG 5** to switch between the saved pictures without generating again. The usual 80-entry History limit applies. The button requires a recorded V5 Full text-to-image request with CFG above 6, one image, a known seed, at most 28 steps and at most 1,048,576 pixels. Lumi cannot verify your subscription or quote the Anlas cost.
 
 ### Changes in 1.48.1 and 1.48.2
 

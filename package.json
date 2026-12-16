@@ -1,6 +1,6 @@
 {
   "name": "lumidraw-studio",
-  "version": "1.48.2",
+  "version": "1.48.3",
   "private": true,
   "description": "Illustrate stories with NovelAI, Draw Things, SwarmUI or NanoGPT using character sheets and per-chat visual memory.",
   "license": "MIT",

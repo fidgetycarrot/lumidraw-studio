@@ -1276,7 +1276,8 @@ async function getHistory() {
 function historyPreview(entry) {
   if (!entry || typeof entry !== 'object') return entry
   const { scene, trace, troubleshooting, generationRequest, ...preview } = entry
-  return { ...preview, diagnosticsDeferred: !!(scene || trace || troubleshooting || generationRequest) }
+  const cfg = comparableGuidance(entry)
+  return { ...preview, ...(cfg ? { compareFromCfg: cfg } : {}), diagnosticsDeferred: !!(scene || trace || troubleshooting || generationRequest) }
 }
 
 function historyFrontendPayload(data) {
@@ -3622,6 +3623,40 @@ function buildNovelaiPayload({ prompt, negativePrompt, seed, config }) {
     prompt: String(prompt || ''), negative_prompt: negative, seed: parameters.seed, width: size.width, height: size.height,
     steps: parameters.steps, guidance_scale: scale, sampler: parameters.sampler,
     _ls: { boxes, characters: characters.map(c => ({ where: c.where || '(NovelAI chooses)', length: c.prompt.length })), useCoords, dropped: split.characters.length - characters.length } }
+}
+
+// Only offer a single text-to-image render within the normal Opus limits.
+// The gallery receives the original guidance, never the full request.
+function comparableGuidance(entry) {
+  const request = entry?.generationRequest
+  const p = request?.parameters
+  if (entry?.recipe?.config?.renderBackend !== 'novelai' || entry.backend !== 'novelai' ||
+      entry.enhancedFrom || entry.enhance || request?.action !== 'generate' ||
+      request.model !== 'nai-diffusion-5-full' || !p || p.n_samples !== 1 ||
+      !(p.steps >= 1 && p.steps <= 28 && p.width > 0 && p.height > 0 && p.width * p.height <= 1024 * 1024) ||
+      !Number.isSafeInteger(p.seed) || p.seed < 0 || p.seed !== entry.seed ||
+      !Number.isFinite(p.scale) || p.scale <= 6 || !entry.prompt) return null
+  return p.scale
+}
+
+function guidanceComparison(history, imageUrl) {
+  const index = imageUrl ? history.findIndex(e => e.images?.some(im => im.url === imageUrl)) : -1
+  const entry = history[index]
+  if (!comparableGuidance(entry)) throw new Error('This picture has no eligible V5 Full request in History.')
+  if (index >= HISTORY_LIMIT - 1) throw new Error('There is no space to keep both pictures in History. No picture was requested.')
+  const config = { ...entry.recipe.config, guidance_scale: 5 }
+  const output = buildNovelaiPayload({ prompt: entry.prompt, negativePrompt: entry.negativePrompt, seed: entry.seed, config })
+  // Refuse drift from an edited recipe, a different sampler or an older
+  // prompt format. Storage may reorder JSON object keys.
+  const saved = entry.generationRequest
+  const canonical = object => JSON.stringify(object, (_, v) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v)
+  if (saved.input !== output.input || saved.model !== output.model ||
+      canonical({ ...saved.parameters, scale: 5 }) !== canonical(output.parameters)) {
+    throw new Error('The original request cannot be reproduced exactly. No picture was requested.')
+  }
+  return { config, output }
 }
 
 function novelaiError(res) {
@@ -21612,18 +21647,22 @@ spindle.onFrontendMessage(async (payload, userId) => {
         break
       }
 
+      case 'compare_novelai_guidance':
       case 'generate': {
+        const comparison = payload.type === 'compare_novelai_guidance'
+          ? guidanceComparison(await getHistory(), payload.imageUrl) : null
+        const config = comparison ? comparison.config : payload.config
         const settings = await getSettings()
         // Studio is fully isolated from Story presets and identity profiles.
         // Send exactly what the user entered in Studio (plus explicit Studio
         // workspace config), with no hidden quality tags, character tags,
         // persona tags, macros, or preset extras injected.
         const manualPrompt = String(payload.prompt || '').trim()
-        const payloadOut = buildPayload({
+        const payloadOut = comparison ? comparison.output : buildPayload({
           prompt: manualPrompt,
           negativePrompt: payload.negativePrompt,
           seed: payload.seed,
-          config: payload.config,
+          config,
           extra: null,
         })
         if (!payloadOut.model) {
@@ -21632,7 +21671,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
         // Enhance (1.36.0): NovelAI redraws a picture from itself, the way the
         // website's Enhance does: image-to-image with the same prompt, often
         // 1.5x larger. The picture is sent once and never kept in history.
-        const enhance = payload.enhance && imageRenderer(payload.config) === 'novelai' && typeof payload.enhance.image === 'string' ? payload.enhance : null
+        const enhance = !comparison && payload.enhance && imageRenderer(config) === 'novelai' && typeof payload.enhance.image === 'string' ? payload.enhance : null
         if (enhance) {
           const image = enhance.image.replace(/^data:[^,]*,/, '')
           if (!image || image.length > 24 * 1024 * 1024) throw new Error('The picture to enhance is missing or too large.')
@@ -21645,12 +21684,12 @@ spindle.onFrontendMessage(async (payload, userId) => {
         }
         const started = Date.now()
         let renderChatId = String(payload.chatId || '')
-        if (!renderChatId && imageRenderer(payload.config) === 'swarmui') {
+        if (!renderChatId && imageRenderer(config) === 'swarmui') {
           try { renderChatId = String(await resolveActiveChatId(userId) || '') } catch { /* Studio rendering does not require a story chat. */ }
         }
         let rendered
         try {
-          rendered = await generateImages(settings, payloadOut, 'Studio generation', imageRenderer(payload.config),
+          rendered = await generateImages(settings, payloadOut, 'Studio generation', imageRenderer(config),
             progress => notifyFrontend(userId, 'renderer_progress', progress), { chatId: renderChatId, imageIndex: 1, imageTotal: 1, userId })
         } finally {
           if (enhance) delete payloadOut.parameters.image
@@ -21691,7 +21730,8 @@ spindle.onFrontendMessage(async (payload, userId) => {
           images: uploads,
           backend,
           ...(fellBackFrom ? { fellBackFrom } : {}),
-          recipe: { config: payload.config || null, extra: null },
+          recipe: { config: config || null, extra: null },
+          ...(comparison ? { guidanceOriginal: payload.imageUrl } : {}),
           ...(enhance ? { enhancedFrom: String(enhance.sourceUrl || ''), enhance: { strength: payloadOut.parameters.strength, noise: payloadOut.parameters.noise } } : {}),
           generationRequest: troubleshootingClean(payloadOut),
         }
