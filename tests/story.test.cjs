@@ -476,3 +476,44 @@ test('mid-thigh views keep trousers and an intentional leg action stays visible'
   assert.match(draw({ ...action, anchor: 'she balances on one leg' }).prompt, /weight on one leg/)
   assert.match(draw({ ...action, cutaway: 'detail', framing: ['close-up'] }).prompt, /ankle/)
 })
+
+test('group gazes use screen positions, independent of input order and shared first names', () => {
+  const scene = { scene_summary: 'Mira West speaks to Mira Lee while Jules listens.',
+    room: 'Soft light falls on the tiled wall above the bench.', setting: ['train station', 'evening'],
+    subjects: [{ ...right, expression: ['looking at Mira Lee'] },
+      { name: 'Jules', count: '1boy', position: 'center', pose: ['glancing at Mira West'] },
+      { ...left, expression: ['looking at Mira West'] }] }
+  const preset = { qualityTags: 'artist:sample', promptEnd: 'Warm painted shadows.' }
+  const result = draw(scene, { preset })
+  const [a, b, c] = result.params.characterPrompts.map(row => row.prompt)
+  assert.match(a, /looking right, eye contact/)
+  assert.match(b, /looking right/)
+  assert.doesNotMatch(b, /eye contact/)
+  assert.match(c, /looking left, eye contact/)
+  assert.doesNotMatch(result.prompt, /looking at another|Mira|Jules/)
+  assert.match(result.payload.input, /artist:sample.*tiled wall.*Warm painted shadows\./)
+  assert.equal(result.payload.input.split(preset.promptEnd).length, 2)
+  const inline = draw(scene, { config: { novelaiBoxes: false } })
+  assert.match(inline.prompt, /looking right.*looking right.*looking left/s)
+})
+test('no invented gaze direction for unclear positions, POV or a glance at an object', () => {
+  const observer = { name: 'Jules', count: '1boy', position: 'center', expression: ['looking at Mira West'] }
+  const a = { ...right, expression: ["looking at Jules's watch"] }
+  const scene = { subjects: [a, left, observer] }
+  const rows = draw(scene).params.characterPrompts
+  assert.doesNotMatch(rows[2].prompt, /eye contact|looking left/)
+  assert.doesNotMatch(rows[1].prompt, /eye contact/)
+  for (const image of [{ ...scene, framing: ['pov'] }, { ...scene, framing: ['from behind'] },
+    { subjects: [a, left, { ...observer, position: '' }] },
+    { subjects: [a, left, { ...observer, position: 'background' }] }]) {
+    assert.doesNotMatch(draw(image).prompt, /looking (left|right)/)
+  }
+})
+test('NovelAI group instructions keep incidental room details separate from the action', () => {
+  const instruction = api.buildSimpleInstruction(profiles, empty(), null, { novelai: true })
+  assert.match(instruction, /two or three features/)
+  assert.match(instruction, /looking at \[full name\]/)
+  assert.match(instruction, /Keep objects that people use/)
+  assert.doesNotMatch(instruction, /3-6 short place and lighting tags/)
+  assert.doesNotMatch(api.buildSimpleInstruction(profiles, empty(), null, {}), /two or three features/)
+})

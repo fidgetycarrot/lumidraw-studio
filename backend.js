@@ -26824,7 +26824,7 @@ OUTPUT:
  "composition":"optional single Danbooru position tag",
  "place":{"name":"what the story calls this place, 1-5 words","looks":["4-6 tags for how the place itself always looks"]},
  "things":[{"name":"what the story calls it, 1-4 words","looks":["3-5 tags for how it always looks"]}],
- "setting":["3-6 short place and lighting tags"],
+ "setting":["${novelai ? 'place type, time and light for people shots, visible details for scenery' : '3-6 short place and lighting tags'}"],
  "subjects":[{
    "name":"sheet name, or the person's own name if they have no sheet",
    "position":"left|center-left|center|center-right|right|foreground|background",
@@ -27346,13 +27346,12 @@ const NOVELAI_SCENE_RULES = `
   someone, pick one instant. For a group exchange show who is seated, who
   stands and where they look. Leave incidental touches below the frame out
   of scene_summary, pose and relations. Keep outfits complete for memory.
-- For contact show the visible result once in scene_summary. Each pose
-  gives only that person's stance. Only shift someone's weight or raise a
-  limb if the passage shows them doing it.
-- Use one viewpoint. When several people are side by side at a surface,
-  specify a single continuous edge. Say who sits on it and who stands
-  beside it. Put the background behind them. For example, "A tiled wall
-  rises behind the long wooden bench, with a station sign above it."
+- Show contact once in scene_summary. Give each person their own stance
+  and gaze ("looking at [full name]").
+- Use one viewpoint. For people side by side at one surface, establish its
+  continuous edge at a clear height. Say who sits on it and who stands
+  beside it. Only shift someone's weight or raise a limb when the passage
+  shows them doing it.
 - "position" is from the viewer's perspective. For two people side by side
   use left and right. For three add center. For four use left, center-left,
   center-right and right. For an overlapping group, leave positions empty.
@@ -27360,13 +27359,14 @@ const NOVELAI_SCENE_RULES = `
   field. Put hair, clothes and distinguishing features only on their owner.
   Keep scene_summary to the action and spatial relationship, without listing
   appearances, clothing colours, names of bystanders or camera directions.
-- "room" describes the visible background, indoors or outdoors, in up to
-  25 words. Use the story's scale, materials and light. Place one or two
-  visible landmarks relative to the main surface and each other. Focus on
-  the visible wall or vista. Omit the floor in an upper-body view. Leave out people,
-  unrelated props and objects behind the camera. Describe off-camera light
-  by its colour and direction. Leave room empty for a tight detail or
-  scenery without people.
+- In a people shot keep "setting" to the place type, time and light.
+  Use "room" for the view behind them in at most 25 words. Establish the
+  place with two or three features, such as a material, a continuous
+  surface and the light falling across it. Keep the story's colours.
+  For an interior, frame one wall. Omit the floor in an upper-body shot.
+  Leave out fixtures, appliances and props unless needed for the action
+  or essential to recognize the location. Keep objects that people use.
+  Leave room empty for tight details and scenery without people.
 `
 
 // 1.29.0: pictures of a place or a thing on its own. The story's people do
@@ -30000,9 +30000,29 @@ function compileNovelaiImage(image, ctx) {
     return upperFirst(value.replace(names, (_, lead, name) => lead + calls.get(name.toLowerCase())).replace(/\bthe the\b/gi, 'the'))
   }
   const summary = nameless(compiled.parts.summary || image.shot)
-  // Inside a Character line another person is "another", as in booru tags:
-  // "looking at Lauren Vance" → "looking at another".
+  // Resolve a named gaze before removing names. A reference to someone's
+  // belongings ("looking at Jo's bag") doesn't imply eye contact with Jo.
+  const gazeTarget = tag => {
+    const match = /^(?:(?:looking|gazing|glancing|staring) (?:at|towards?)|watching|eye contact with) (.+)$/i.exec(tag)
+    if (!match) return null
+    const name = match[1].trim().toLowerCase()
+    if (/^(?:the )?(?:viewer|camera|another|other|left|right|center)$/.test(name)) return null
+    const matches = layout.filter(({ subject }, index) =>
+      formsOf(subject, index).some(form => form.toLowerCase() === name))
+    return matches.length === 1 ? matches[0] : null
+  }
+  const facesHidden = image.cutaway === 'detail' ||
+    /\b(?:from behind|head out of frame|faceless)\b/i.test([...(compiled.parts.framing || []), image.shot].join(' '))
+  // Directions only make sense across an unambiguous row. Two people can
+  // already identify one another without them.
+  const across = placed && total > 2 && !facesHidden && !pov &&
+    layout.every(item => item.center.y === layout[0].center.y)
   const unnamed = (tags, self) => tags.map(tag => {
+    const target = across && gazeTarget(tag)
+    if (target && target.subject !== self) {
+      const from = layout.find(item => item.subject === self)
+      return target.center.x < from.center.x ? 'looking left' : 'looking right'
+    }
     let text = String(tag)
     subjects.forEach((other, index) => {
       for (const form of formsOf(other, index)) text = text.replace(nameRe(form), other === self ? '' : 'another')
@@ -30049,21 +30069,12 @@ function compileNovelaiImage(image, ctx) {
     tagsFor.get(target).push('target#' + tag)
   }
 
-  // Two people looking at each other: say so. "looking at another" on each
-  // does not make their eyes meet (1.31.0).
-  const gazeAt = subject => subjects.filter((other, index) => other !== subject &&
-    subject.expression.some(tag => /\b(?:look|gaz|star|eye contact|glanc|watch)/i.test(tag) && formsOf(other, index).some(form => nameRe(form).test(tag))))
-  for (const subject of subjects) {
-    for (const other of gazeAt(subject)) if (gazeAt(other).includes(subject) && !tagsFor.get(subject).includes('eye contact')) tagsFor.get(subject).unshift('eye contact')
-  }
-  // 1.38.0: a face with nowhere to look stares at the camera (Katy tugging
-  // David's shirt hem, Nov 20). Someone acting with another person looks at
-  // them unless the parser said otherwise. Hidden faces and close detail
-  // shots are left alone.
-  const facesHidden = image.cutaway === 'detail' ||
-    /\b(?:from behind|head out of frame|faceless)\b/i.test([...(compiled.parts.framing || []), image.shot].join(' '))
+  // Reserve eye contact for a reciprocal pair, even in a larger group.
   if (!facesHidden && total >= 2) {
+    const gaze = new Map(subjects.map(s => [s, [...s.expression, ...s.pose].map(gazeTarget).find(Boolean)?.subject]))
     for (const subject of subjects) {
+      const other = gaze.get(subject)
+      if (other && other !== subject && gaze.get(other) === subject) tagsFor.get(subject).unshift('eye contact')
       const said = [...subject.pose, ...subject.expression].join(', ')
       if (/\b(?:look\w*|gaz\w*|star(?:e|es|ing)|glanc\w*|watch\w*|eye contact|closed eyes|eyes closed|eyes rolled back|blindfold\w*)\b/i.test(said)) continue
       if (/\b(?:from behind|facing away|back to (?:the )?(?:viewer|camera)|face (?:buried|hidden|covered|down)|head out of frame|helmet|mask)\b/i.test(said)) continue
