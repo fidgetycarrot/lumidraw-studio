@@ -1,9 +1,17 @@
-LumiDraw Studio v0.15.0 build verification
+Lumi Studio extension verification
 
-- ZIP must be flat with spindle.json at archive root.
-- spindle.json and package.json must both report 0.15.0.
-- frontend header must visibly report v0.15.0.
-- backend and frontend must pass JavaScript syntax validation.
-- list_models must merge Bridge catalog with remembered preset values.
-- Bridge model filter must exclude Qwen 3 support weights and tiny LTX stubs.
-- batch_count safety remains forced to 1.
+Use Node 24 from the repository root. No package installation or API token is needed.
+
+  npm test
+
+This checks the syntax of both Spindle entry points, runs the offline story
+tests and compares the package, manifest and frontend versions.
+
+For a manual ZIP installation, put the manifest and both scripts at the root.
+
+  zip -j lumi-studio.zip spindle.json package.json backend.js frontend.js
+  unzip -t lumi-studio.zip
+
+The optional cloud helper is separate. Lumiverse reads the unsuffixed entry
+files named in spindle.json. Historical notes and alternate copies are not
+runtime dependencies.

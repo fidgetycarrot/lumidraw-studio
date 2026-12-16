@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.47.2'
+  const EXTENSION_VERSION = '1.48.0'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -370,7 +370,7 @@ function realSetup(ctx) {
     { file: 'nai-diffusion-4-5-full', name: 'V4.5 Full' },
     { file: 'nai-diffusion-4-5-curated', name: 'V4.5 Curated' },
   ], loras: [], schedulers: [], samplers: ['Euler Ancestral', 'Euler', 'DPM++ 2M', 'DPM++ 2M SDE', 'DPM++ 2S Ancestral', 'DPM++ SDE'] }
-  const NOVELAI_DEFAULT_STYLE_UI = 'painting (medium), anime coloring, anime, year 2025, year 2026, 1.5::masterpiece, best quality, amazing quality::, very aesthetic, natural skin shading, 1.2::rim lighting::, backlighting, high contrast, depth of field'
+  const NOVELAI_DEFAULT_STYLE_UI = 'painting (medium), anime coloring, anime, best quality, very aesthetic, natural skin shading'
   const NOVELAI_DEFAULT_NEGATIVE_UI = 'lowres, blurry, shiny skin, jpeg artifacts, bad anatomy, bad hands, sketch, rough, impressionism, flat color, vector trace, blush, text, watermark, signature'
   const NOVELAI_START = { renderBackend: 'novelai', model: NOVELAI_MODEL, width: 832, height: 1216, steps: 28, guidance_scale: 5, sampler: 'Euler Ancestral' }
   function rendererCatalog(config) { return usesSwarm(config) ? swarmCatalogData : usesNano(config) ? nanoCatalogData : usesDtCloud(config) ? dtCloudCatalog : usesNovelai(config) ? novelaiCatalog : catalog }
@@ -1617,7 +1617,13 @@ gym = tank top, shorts | aliases: the gym"></textarea></div>
             <span class="ld-label">Name</span><input class="ld-ed-name" />
             <span class="ld-label">Image renderer</span><select class="ld-ed-backend"><option value="drawthings">Draw Things</option><option value="swarmui">SwarmUI</option><option value="nanogpt">NanoGPT (online)</option><option value="dtcloud">Draw Things cloud</option><option value="novelai">NovelAI (online)</option></select>
             <div class="ld-hint">Renderer is saved with this preset. Switching starts a fresh render configuration; your character library is unchanged.</div>
-            <span class="ld-label" style="margin-top:7px">Model</span><input class="ld-ed-model" list="ld-model-catalog-ed" placeholder="— choose or type a model —" /><datalist id="ld-model-catalog-ed"></datalist><input class="ld-ed-nano-search" type="search" placeholder="Search models…" style="display:none" aria-label="Search NanoGPT models" /><select class="ld-ed-nano-pick" style="display:none" aria-label="NanoGPT model"></select><div class="ld-hint ld-ed-model-hint">Installed models autocomplete for the selected renderer. SwarmUI accepts its own model filenames, not Draw Things checkpoints.</div><div class="ld-hint ld-ed-nano-hint" style="display:none">Type or pick a NanoGPT model, for example <code>fal-ai/moss-image</code> for MOSS Image. Steps and CFG are sent only when the model takes them; leave them empty to use NanoGPT’s defaults. LoRAs and samplers are not available online.</div><div class="ld-hint ld-ed-dtcloud-hint" style="display:none">Made on Draw Things’ cloud by the LS Cloud Helper on your Mac. The model is a Draw Things model file: <code>moss_image_sft_q8p.ckpt</code> is MOSS Image SFT, <code>moss_image_base_q8p.ckpt</code> is MOSS Image Base. Empty steps, CFG and shift use MOSS’s 50, 3 and 5. LoRAs must first be added to your Draw Things cloud storage with <code>ls-cloud-helper add-lora</code>; they then appear in the LoRA list.</div><select class="ld-ed-nai-model" style="display:none" aria-label="NovelAI model"></select><div class="ld-hint ld-ed-novelai-hint" style="display:none">Made on NovelAI’s servers with your NovelAI API token (Settings → Image apps). Each person gets their own Character line saying where they are. Up to 28 steps at normal size is free on Opus; more costs Anlas. Medium effort is faster and uses NovelAI’s fixed settings (14 steps, no negative prompt). LoRAs do not apply. <button class="ld-btn ld-compact ld-ed-nai-reset" type="button" style="margin-top:5px">Go back to the starting NovelAI style</button><span class="ld-label" style="margin-top:7px">Undesired Content preset</span><select class="ld-ed-nai-uc"><option value="heavy">Heavy (NovelAI’s default)</option><option value="light">Light</option><option value="human">Human focus</option><option value="none">None</option></select><div class="ld-hint">Same as the preset menu under NovelAI’s Undesired Content box: its words are added before the negative prompt below, as the website does.</div><label class="ld-check" style="margin-top:7px"><input type="checkbox" class="ld-ed-nai-boxes" /> Give each person their own Character box</label><div class="ld-hint">Off: everything goes in one prompt, with “|” between people, listed left to right. On: each person gets a Character box with their spot. Boxes can pin places down harder, but face tags in them come out exaggerated.</div></div><div class="ld-status ld-ed-nano-status"></div>
+            <span class="ld-label" style="margin-top:7px">Model</span><input class="ld-ed-model" list="ld-model-catalog-ed" placeholder="— choose or type a model —" /><datalist id="ld-model-catalog-ed"></datalist><input class="ld-ed-nano-search" type="search" placeholder="Search models…" style="display:none" aria-label="Search NanoGPT models" /><select class="ld-ed-nano-pick" style="display:none" aria-label="NanoGPT model"></select><div class="ld-hint ld-ed-model-hint">Installed models autocomplete for the selected renderer. SwarmUI accepts its own model filenames, not Draw Things checkpoints.</div><div class="ld-hint ld-ed-nano-hint" style="display:none">Type or pick a NanoGPT model, for example <code>fal-ai/moss-image</code> for MOSS Image. Steps and CFG are sent only when the model takes them; leave them empty to use NanoGPT’s defaults. LoRAs and samplers are not available online.</div><div class="ld-hint ld-ed-dtcloud-hint" style="display:none">Made on Draw Things’ cloud by the LS Cloud Helper on your Mac. The model is a Draw Things model file: <code>moss_image_sft_q8p.ckpt</code> is MOSS Image SFT, <code>moss_image_base_q8p.ckpt</code> is MOSS Image Base. Empty steps, CFG and shift use MOSS’s 50, 3 and 5. LoRAs must first be added to your Draw Things cloud storage with <code>ls-cloud-helper add-lora</code>; they then appear in the LoRA list.</div><select class="ld-ed-nai-model" style="display:none" aria-label="NovelAI model"></select><div class="ld-hint ld-ed-novelai-hint" style="display:none">Made on NovelAI’s servers with your NovelAI API token (Settings → Image apps). Up to 28 steps at normal size is free on Opus; more costs Anlas. Medium effort is faster and uses NovelAI’s fixed settings (14 steps, no negative prompt). LoRAs do not apply. <button class="ld-btn ld-compact ld-ed-nai-reset" type="button" style="margin-top:5px">Go back to the starting NovelAI style</button><span class="ld-label" style="margin-top:7px">Undesired Content preset</span><select class="ld-ed-nai-uc"><option value="heavy">Heavy (NovelAI’s default)</option><option value="light">Light</option><option value="human">Human focus</option><option value="none">None</option></select><div class="ld-hint">Same as the preset menu under NovelAI’s Undesired Content box: its words are added before the negative prompt below, as the website does.</div><label class="ld-label" style="margin-top:7px" for="ld-nai-people">Story characters</label>
+            <select id="ld-nai-people" class="ld-ed-nai-boxes">
+              <option value="auto">Automatic (recommended)</option>
+              <option value="boxes">Always use Character boxes</option>
+              <option value="inline">One prompt with | separators</option>
+            </select>
+            <div class="ld-hint">On V5, Automatic gives each person in a group a separate box for their appearance and clothes. Solo scenes use one prompt. V4.5 keeps inline separators.</div></div><div class="ld-status ld-ed-nano-status"></div>
             <div class="ld-row" style="margin-top:7px">
               <div><span class="ld-label">Sampler</span><select class="ld-ed-sampler"><option value="">— choose sampler —</option></select></div>
               <div class="ld-ed-scheduler-field" style="display:none"><span class="ld-label">Scheduler</span><select class="ld-ed-scheduler" title="Blank uses SwarmUI's default."></select></div>
@@ -2527,8 +2533,8 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     imageCount.appendChild(field('Fewest pictures per reply', controls.minImages, '0 lets the parser decide.'))
     behaviorMore.body.appendChild(imageCount)
     behaviorMore.body.appendChild(field('Most people in one picture', controls.maxSubjects))
-    behaviorMore.body.appendChild(checkbox(simpleToggle, 'Use the simple pipeline (1.9)',
-      'Recommended. One parser call, then the prompt is built straight from it.'))
+    behaviorMore.body.appendChild(checkbox(simpleToggle, 'Use the simple pipeline',
+      'Recommended for NovelAI story pictures. Uses your sheets, the current passage and chat memory.'))
     behaviorMore.body.appendChild(checkbox(controls.charTags, 'Use the chat character’s image tags if there is no saved sheet'))
     behaviorMore.body.appendChild(checkbox(controls.strip, 'Hide old image requests from the story model',
       'Stops the story model from copying them. Your saved messages are not changed.'))
@@ -2570,14 +2576,39 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     simpleList.style.marginTop = '6px'
     const simpleStatus = make('div', 'ld-help ld-simple-memory-status')
     const simpleRefresh = make('button', 'ld-btn ld-compact', 'Refresh')
-    const simpleForget = make('button', 'ld-btn ld-compact', 'Forget this chat')
+    const memoryPick = make('select', 'ld-memory-pick')
+    memoryPick.setAttribute('aria-label', 'Memory to forget')
+    const simpleForget = make('button', 'ld-btn ld-compact', 'Forget selected')
+    let loadedChat = ''
+    let choices = []
+    const resetChoices = () => {
+      loadedChat = ''
+      choices = []
+      memoryPick.replaceChildren(new Option('Choose a memory…', ''))
+      simpleForget.disabled = true
+    }
+    resetChoices()
+    memoryPick.addEventListener('change', () => { simpleForget.disabled = !memoryPick.value })
     simpleRefresh.type = 'button'; simpleForget.type = 'button'
     const renderSimpleMemory = async () => {
+      resetChoices()
       const chatId = String(activeChatIdFromCtx() || '')
       if (!chatId) { simpleStatus.textContent = 'Open a chat to see what is remembered.'; simpleList.textContent = ''; return }
       simpleStatus.textContent = 'Loading…'
       try {
         const got = await call('simple_memory_get', { chatId }, 15000)
+        if (chatId !== activeChatIdFromCtx()) return
+        resetChoices()
+        loadedChat = chatId
+        const addChoice = (section, label, key = '') => {
+          memoryPick.appendChild(new Option(label, String(choices.length)))
+          choices.push({ section, key, label })
+        }
+        if (got.setting?.length) addChoice('setting', 'Last setting')
+        for (const [section, kind] of [['people', 'Person'], ['places', 'Place'], ['things', 'Object']]) {
+          for (const item of got[section] || []) addChoice(section, kind + ' · ' + item.name, item.key)
+        }
+        addChoice('chat', 'All illustration memory for this chat')
         const lines = []
         if ((got.setting || []).length) lines.push('Last place: ' + got.setting.join(', '))
         for (const place of got.places || []) {
@@ -2607,21 +2638,27 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     }
     simpleRefresh.addEventListener('click', renderSimpleMemory)
     simpleForget.addEventListener('click', async () => {
-      const chatId = String(activeChatIdFromCtx() || '')
-      if (!chatId) { simpleStatus.textContent = 'Open a chat first.'; return }
+      const chatId = activeChatIdFromCtx()
+      const choice = choices[memoryPick.value]
+      if (!chatId || chatId !== loadedChat || !choice) return renderSimpleMemory()
+      const { section, key, label } = choice
+      const extra = ['places', 'things'].includes(section) ? ' This also clears the last setting.' : ''
+      if (!window.confirm('Forget “' + label + '”?' + extra + ' Your messages, images and saved sheets stay intact.')) return
+      simpleForget.disabled = true
       try {
-        await call('simple_memory_clear', { chatId }, 15000)
-        simpleStatus.textContent = 'Forgotten. The next picture starts fresh from the story and your sheets.'
-        simpleList.textContent = ''
+        await call('simple_memory_clear', { chatId, section, key }, 15000)
+        await renderSimpleMemory()
       } catch (error) {
         simpleStatus.textContent = error.message
+        simpleForget.disabled = false
       }
     })
-    memoryBox.appendChild(inline(simpleRefresh, simpleForget))
+    memoryBox.appendChild(inline(simpleRefresh, memoryPick, simpleForget))
     memoryBox.appendChild(simpleStatus)
     memoryBox.appendChild(simpleList)
-    addHelp(memoryBox, 'If someone without a sheet, or a place, came out wrong, press Forget this chat and make the picture again.')
+    addHelp(memoryBox, 'To fix a recurring mistake, forget the affected person or place and scan the passage again. Saved sheets stay in your Library.')
     memoryDrawer.body.appendChild(memoryBox)
+    memoryDrawer.el.addEventListener('toggle', () => { if (memoryDrawer.el.open) renderSimpleMemory() })
     castCard.appendChild(memoryDrawer.el)
     const storyMainTab = $('.ld-main-tab[data-tab="story"]')
     if (storyMainTab) storyMainTab.addEventListener('click', () => { renderSimpleMemory() })
@@ -2638,7 +2675,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     const storyEnd = document.createElement('textarea')
     storyEnd.className = 'ld-story-end'
     storyEnd.rows = 2
-    storyEnd.placeholder = 'Optional text added at the very end of every story picture’s prompt'
+    storyEnd.placeholder = 'Optional closing text. NovelAI puts it at the end of the shared scene.'
     const storyNegative = document.createElement('textarea')
     storyNegative.className = 'ld-story-negative'
     storyNegative.rows = 2
@@ -3295,7 +3332,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       parserSection.appendChild(parserBinding)
       chat.appendChild(display)
       if (helpCard) help.appendChild(helpCard)
-      const legacyDrawer = details('Old pipeline (1.8) settings', 'Only used if you turn off “Use the simple pipeline (1.9)” in Story → More drawing options.')
+      const legacyDrawer = details('Old pipeline (1.8) settings', 'Only used if you turn off “Use the simple pipeline” in Story → More drawing options.')
       legacyDrawer.el.style.marginTop = '8px'
       for (const node of [oldIntro, coreCard, jevCard, trackedClothing, oldDebug]) if (node) legacyDrawer.body.appendChild(node)
       help.appendChild(legacyDrawer.el)
@@ -4582,7 +4619,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     $('.ld-dt-settings').style.display = usesSwarm(config) || nano || cloud || nai ? 'none' : ''
     $('.ld-renderer-settings-title').textContent = nano ? 'NanoGPT' : usesSwarm(config) ? 'SwarmUI settings' : cloud ? 'Draw Things cloud' : nai ? 'NovelAI' : 'Draw Things settings'
     $('.ld-renderer-settings-help').textContent = nai
-      ? 'Made online with your NovelAI token. Models: ' + novelaiCatalog.models.map(m => m.file + ' (' + m.name + ')').join(', ') + '. Put “|” before each person, like “| 1girl, adult woman, …”; everything before the first “|” is the scene.'
+      ? 'Made online with your NovelAI token. Models: ' + novelaiCatalog.models.map(m => m.file + ' (' + m.name + ')').join(', ') + '. Put counts in the scene, then start a new line for each person, e.g. “Character (left): girl, adult woman, red coat”.'
       : nano
       ? 'Made online and paid from your NanoGPT balance. Steps and CFG are sent only when the model takes them; leave them empty for its defaults. For MOSS, write the prompt in plain English. Samplers and LoRAs do not apply.'
       : cloud ? 'Made on Draw Things’ cloud by the LS Cloud Helper on your Mac, from your Draw Things+ monthly pictures. MOSS uses shift ' + (config.shift ?? 5) + '; change shift in a saved preset. LoRAs come from your Draw Things cloud storage (ls-cloud-helper add-lora).'
@@ -10889,7 +10926,7 @@ ${entry.prompt || ''}`.trim()
     fillNanoPicker($('.ld-ed-nano-pick'), $('.ld-ed-model'), usesNano(c))
     if (usesNovelai(c)) syncEditorRendererFields()
     if ($('.ld-ed-nai-uc')) $('.ld-ed-nai-uc').value = c.novelaiUc || 'heavy'
-    if ($('.ld-ed-nai-boxes')) $('.ld-ed-nai-boxes').checked = c.novelaiBoxes === true
+    if ($('.ld-ed-nai-boxes')) $('.ld-ed-nai-boxes').value = c.novelaiBoxes === true ? 'boxes' : c.novelaiBoxes === false ? 'inline' : 'auto'
     populateSelect($('.ld-ed-sampler'), rendererCatalog(c).samplers, c.sampler || '', '— choose sampler —')
     $('.ld-ed-steps').value = c.steps !== undefined ? c.steps : ''
     $('.ld-ed-cfg').value = c.guidance_scale !== undefined ? c.guidance_scale : ''
@@ -11513,7 +11550,7 @@ ${entry.prompt || ''}`.trim()
       if ($('.ld-ed-negative') && !$('.ld-ed-negative').value.trim()) $('.ld-ed-negative').value = NOVELAI_DEFAULT_NEGATIVE_UI
       if ($('.ld-ed-break')) $('.ld-ed-break').checked = false
       if ($('.ld-ed-nai-uc')) $('.ld-ed-nai-uc').value = 'heavy'
-      if ($('.ld-ed-nai-boxes')) $('.ld-ed-nai-boxes').checked = false
+      if ($('.ld-ed-nai-boxes')) $('.ld-ed-nai-boxes').value = 'auto'
     }
     syncEditorRendererFields()
     if (cloud) {
@@ -11586,7 +11623,8 @@ ${entry.prompt || ''}`.trim()
       if (usesNano(config) || usesNovelai(config)) config.loras = []
       if (usesNovelai(config) && $('.ld-ed-nai-uc')) config.novelaiUc = $('.ld-ed-nai-uc').value || 'heavy'
       else delete config.novelaiUc
-      if (usesNovelai(config) && $('.ld-ed-nai-boxes') && $('.ld-ed-nai-boxes').checked) config.novelaiBoxes = true
+      const peopleMode = $('.ld-ed-nai-boxes')?.value
+      if (usesNovelai(config) && ['inline', 'boxes'].includes(peopleMode)) config.novelaiBoxes = peopleMode === 'boxes'
       else delete config.novelaiBoxes
       const res = await call('save_preset', {
         name,

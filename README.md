@@ -1,80 +1,28 @@
-# LumiDraw Studio 1.3.36 — composition tags
+# Lumi Studio
 
-Instruction-only, as agreed. No schema change, no serializer change. Your
-`frontend.js` is byte-identical to your upload.
+Lumi Studio illustrates story messages in Lumiverse. It works with NovelAI, Draw Things, SwarmUI and NanoGPT. Character sheets describe recurring people. Each chat keeps its own record of clothing, hairstyles, places and important objects.
 
-## What was wrong
+## Try a story with NovelAI V5 Full
 
-One line of the parser instruction:
+1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.0** includes the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
+2. In **Settings → Image apps**, connect NovelAI if needed. In **Presets**, pick **NovelAI**, **V5 Full (High effort)** and **Story characters → Automatic**. Save the preset and select it for the chat.
+3. In **Story**, choose **Only when I press Scan** or **Automatic after replies**. Under **More drawing options**, keep **Use the simple pipeline** enabled. Set the people limit high enough for the scene.
+4. Check **This chat** for the cast and the person you play. When two people share a first name, give each sheet a distinct full name. Put permanent traits under appearance and starting clothes in the default outfit.
+5. Try **Scan latest** on a passage with two people doing something together. To check an existing picture before spending on another render, open it and choose **Re-run parser (prompt only)**. An ordinary redraw reuses the old prompt.
 
-> `"act" must be exactly one of: fellatio, cunnilingus, handjob, vaginal, anal,
-> masturbation. Do not invent another term. **Vaginal includes cowgirl,
-> missionary, doggystyle, and mating press**`
+Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
 
-Four different body arrangements — four compositions, four camera relationships —
-collapsed into one token before the prompt was ever built. And
-`normalizeGroupAct` drops anything outside that set, so a parser that *did* say
-`missionary` lost the entire interaction to `unrecognized act`.
+## Fix a recurring mistake
 
-The category error underneath: Danbooru treats **act** and **position** as
-independent axes. Act is what is happening; position is how the bodies are
-arranged. One field was doing both jobs, and the collision was resolved by
-discarding position — the half that actually tells the model where limbs go.
-`vaginal` constrains almost nothing about composition, which is why Anima was
-guessing and why you were spending tokens describing around it.
+| Symptom | First check |
+| --- | --- |
+| A person wears someone else's clothes | Check the Character lines in the prompt. Each should contain one person's outfit. Check the passage's wardrobe list and scene card for the same names. |
+| A previous room or outfit keeps returning | Open **Story → This chat → Chat memory & cast options**. Select the affected memory, choose **Forget selected**, then scan again. Forgetting a place or object also clears the last setting. Messages, images and Library sheets stay intact. |
+| The background is always blurry or backlit | Check the preset's quality tags, prefix and end text for forced lighting or depth of field. The starting NovelAI style leaves those decisions to the scene. Resetting the style also resets the negative prompt, so save custom text first. |
+| The prompt looks right but the picture swaps two people | Try the same scene with a different seed. Compare the two character modes while keeping the model, seed and style fixed. Positioning and action tags guide the model, with no guarantee it will follow them. |
 
-## What changed
+## Development
 
-**A COMPOSITION section in the instruction.** The tag goes in `prompt` with the
-camera tags, early — one tag only, a real one, and *none* if the passage doesn't
-support one, because a wrong arrangement is worse than an unstated one.
+The Spindle entries are `backend.js` and `frontend.js` at the repository root. See [build verification](BUILD-VERIFICATION.txt) for the test command and flat ZIP layout. Tests use synthetic passages and simulated services. Keep real API tokens, story text and private troubleshooting reports out of public issues.
 
-**The group frame now permits it.** It previously said `"prompt" contains camera,
-setting, and lighting tags only` — which excluded composition outright.
-
-**`act` keeps its enum.** It still binds actor to recipient, which is what makes
-that field reliable. It just no longer swallows the geometry. The instruction now
-states the two are compatible, so the no-repeat rule won't suppress one.
-
-**Six vocabulary additions.** `reverse cowgirl position`, `mating press`,
-`spooning`, `standing sex`, `girl on top`, `sitting on lap` — real Danbooru tags
-the parser could name and the vocabulary would have rejected. Same hole as the
-joggers gap. All thirteen composition tags the instruction offers now resolve
-`exact`, and there's a test that walks the instruction's own list to prove it —
-so a dead suggestion can't be added later.
-
-## The plumbing already worked
-
-Worth knowing, because it's why this was cheap: a composition tag placed in the
-frame `prompt` already survived verbatim into the shared frame, right after the
-count tags. I verified that before changing anything. Nothing downstream needed
-touching.
-
-## Verification
-
-**`composition.mjs` — 36 assertions.** It checks the tag reaches the frame, lands
-*early* (before the first subject), appears exactly once, and never leaks into a
-character run — which is how a composition becomes one person's pose while the
-other stops participating in it.
-
-Mutations caught: the act line swallowing arrangement again, and the instruction
-offering a tag the vocabulary doesn't know.
-
-**One mutation did NOT bite**, and I've left that visible. Reverting the group
-frame's permission line broke nothing, because every test injects the tag into
-the parser reply directly and so can't check whether the parser was ever *told*
-to produce one. Two text assertions now cover those lines. They're weak, and
-they're labelled as weak — but the alternative is an instruction line that can be
-deleted with no test noticing.
-
-The capture gate is unaffected: **regression.mjs 21/21**.
-
-## Still outstanding
-
-The 13 suites that don't match 1.3.35 yet. Unchanged by this release.
-
-## What to do
-
-Run a scene at a fixed seed, then re-run it with the composition tag removed from
-the frame by hand. That's the comparison worth having, and the seed makes it a
-real one.
+[NovelAI multi-character prompting](https://docs.novelai.net/en/image/multiplecharacters) · [V5 effort settings](https://docs.novelai.net/en/image/effort) · [Historical 1.3.36 notes](LUMIDRAW_1.3.36_NOTES.md)

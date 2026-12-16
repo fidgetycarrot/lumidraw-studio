@@ -3419,13 +3419,10 @@ async function generateDtCloudImages(settings, payload, progress, context = {}) 
 // Spots go to NovelAI only when every person has one; otherwise NovelAI
 // places them itself (its "AI's Choice").
 //
-// 1.28.0: that is now only for presets with separate Character boxes turned
-// on. By default the people are written with "|" between them, in one prompt:
-//
-//   painting (medium), ..., 1girl, 1boy, kitchen, night
-//   From left to right: the woman with black hair, the man with brown hair.
-//   | 1girl, adult woman, black hair, ponytail, sitting on stool
-//   | 1boy, adult man, apron, source#pour coffee
+// Story groups on V5 use separate captions by default. Explicit inline
+// presets and older single-prompt history still work. In both syntaxes
+// only the scene carries the numeric count.
+// https://docs.novelai.net/en/image/multiplecharacters
 //
 // The normal endpoint answers with a zip file, which Lumiverse's network proxy
 // will not pass to an extension (it only hands over pictures, sound and text).
@@ -3448,9 +3445,8 @@ const NOVELAI_SAMPLERS = [
   { id: 'k_dpmpp_2s_ancestral', label: 'DPM++ 2S Ancestral' },
   { id: 'k_dpmpp_sde', label: 'DPM++ SDE' },
 ]
-// Default style for a new NovelAI preset: the recipe that won Eric's first
-// test (Nov 2026), from NovelAI gallery pictures he liked.
-const NOVELAI_DEFAULT_STYLE = 'painting (medium), anime coloring, anime, year 2025, year 2026, 1.5::masterpiece, best quality, amazing quality::, very aesthetic, natural skin shading, 1.2::rim lighting::, backlighting, high contrast, depth of field'
+// Leave lighting and focus to the story. Existing custom presets are unchanged.
+const NOVELAI_DEFAULT_STYLE = 'painting (medium), anime coloring, anime, best quality, very aesthetic, natural skin shading'
 // Eric's own list from the picture he liked (Nov 2026), plus blush.
 const NOVELAI_DEFAULT_NEGATIVE = 'lowres, blurry, shiny skin, jpeg artifacts, bad anatomy, bad hands, sketch, rough, impressionism, flat color, vector trace, blush, text, watermark, signature'
 // NovelAI's own "Undesired Content preset" (1.23.3). The website adds the
@@ -3503,13 +3499,16 @@ async function saveNovelaiKey(payload, userId) {
 }
 
 // "left", "right, back", "center front" → a spot on the grid, or null.
-function novelaiSpot(words) {
+function novelaiSpot(words, wide = false) {
   const text = String(words || '').toLowerCase()
   if (!text.trim()) return null
   let x = null, y = 0.5
   for (const [word, value] of Object.entries(NOVELAI_ACROSS)) if (new RegExp('(?:^|[^a-z-])' + word + '(?:$|[^a-z-])').test(text)) x = value
   for (const [word, value] of Object.entries(NOVELAI_DEPTH)) if (new RegExp('\\b' + word + '\\b').test(text)) y = value
   if (x === null && y === 0.5) return null
+  // Spread four-person rows across the five columns supported on V4.5 too.
+  if (wide && /^left\b/.test(text)) x = 0.1
+  if (wide && /^right\b/.test(text)) x = 0.9
   return { x: x === null ? 0.5 : x, y }
 }
 
@@ -3522,7 +3521,11 @@ function splitNovelaiPrompt(text) {
     if (hit) characters.push({ prompt: hit[2].trim(), where: (hit[1] || '').trim(), center: novelaiSpot(hit[1]) })
     else if (line.trim()) main.push(line.trim())
   }
-  return { main: main.join(', ').replace(/,\s*,/g, ',').replace(/\s+/g, ' ').trim(), characters: characters.filter(c => c.prompt) }
+  const people = characters.filter(c => c.prompt)
+  if (people.some(c => /center-(left|right)/i.test(c.where))) {
+    for (const c of people) c.center = novelaiSpot(c.where, true)
+  }
+  return { main: main.join(', ').replace(/,\s*,/g, ',').replace(/\s+/g, ' ').trim(), characters: people }
 }
 
 // NovelAI wants sides in steps of 64. Up to about one megapixel is free on
@@ -3554,24 +3557,27 @@ function novelaiWeights(text) {
     .replace(/\\([()])/g, '$1')
 }
 
+function novelaiLayout(people) {
+  // Partial coordinates and duplicate spots are both worse than AI placement.
+  if (people.length < 2 || people.some(person => !person.center)) return false
+  return new Set(people.map(({ center }) => center.x + ',' + center.y)).size === people.length
+}
+
 function buildNovelaiPayload({ prompt, negativePrompt, seed, config }) {
   prompt = novelaiWeights(prompt)
   negativePrompt = novelaiWeights(negativePrompt)
   const model = NOVELAI_MODELS.some(m => m.id === config.model) ? config.model : NOVELAI_DEFAULT_MODEL
   const n = seed === undefined || seed === null || seed === '' ? -1 : Number(seed)
   if (n >= 0 && !Number.isSafeInteger(n)) throw new Error('Seed must be a safe whole number.')
-  // 1.23.4: by default the whole text, Character lines included, goes in as the
-  // main prompt — exactly what Eric pasted into the website, which drew good
-  // faces in the same wide picture where Character boxes drew caricatures
-  // (face tags such as "full lips, thick eyebrows" hit far harder inside a
-  // box). The boxes stay available per preset.
-  const boxes = config.novelaiBoxes === true
-  const split = boxes ? splitNovelaiPrompt(prompt)
+  // Read the saved syntax even on a redraw under a different preset.
+  const parsed = splitNovelaiPrompt(prompt)
+  const boxes = parsed.characters.length > 0
+  const split = boxes ? parsed
     : { main: String(prompt || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).join('\n').replace(/\n\|/g, ' |'), characters: [] }
   if (!split.main && !split.characters.length) throw new Error('The NovelAI prompt is empty.')
   const max = /diffusion-5/.test(model) ? 22 : 6
   const characters = split.characters.slice(0, max)
-  const useCoords = characters.length >= 2 && characters.every(c => c.center)
+  const useCoords = novelaiLayout(characters)
   // Enhance at 1.5x goes past the 1 MP that Opus makes free (1.36.0).
   const size = novelaiSize(config.width, config.height, config.novelaiEnhance ? 1600 * 1600 : 1024 * 1024)
   const medium = model === 'nai-diffusion-5-full-medium'
@@ -3587,7 +3593,9 @@ function buildNovelaiPayload({ prompt, negativePrompt, seed, config }) {
   const presetText = NOVELAI_UC_PRESETS[presetId]
   const typed = medium ? '' : String(negativePrompt || '').trim()
   const nsfwFirst = presetText && !/(?:^|[\s,])nsfw(?:$|[\s,])/i.test(split.main) ? 'nsfw' : ''
-  const negative = joinPromptParts([nsfwFirst, presetText, typed])
+  // History stores the effective negative. Do not stack the preset on each redraw.
+  const prefix = joinPromptParts([nsfwFirst, presetText])
+  const negative = prefix && (typed === prefix || typed.startsWith(prefix + ', ')) ? typed : joinPromptParts([prefix, typed])
   const centers = c => (useCoords ? [c.center] : [{ x: 0.5, y: 0.5 }])
   const parameters = {
     params_version: /diffusion-5/.test(model) ? 4 : 3,
@@ -7183,6 +7191,7 @@ function normalizeStoryLead(source, fallbackTags, ref, linkedId = '') {
     profile.appearance.length || profile.defaultOutfit.length || profile.anatomy.length ||
     profile.visualAliases.length || profile.partialFeatures.length || profile.appearanceStates.length || profile.looks.length ||
     profile.alternateAppearances.enabled || profile.alternateAppearances.variants.length
+  if (linkedId) profile.libraryId = linkedId
   return assigned ? profile : null
 }
 
@@ -7326,6 +7335,7 @@ async function getStoryProfiles(preset, settings, userId, chatId) {
   if (chosenPersona && chosenPersona.profile) {
     leadPersona = normalizeProfile(chosenPersona.profile,
       chosenPersona.profile.appearanceTags || '', 'persona')
+    leadPersona.libraryId = chosenPersona.id
     spindle.log.info(`[lumidraw] persona: you chose "${chosenPersona.name}" for chat ${chatId || '(none)'}`)
   } else {
     // The binding is per chat, so a choice saved against one chat id and a
@@ -14298,15 +14308,15 @@ function directContext(profiles, { wardrobe = null, places = [], banned = '', fa
 // members named nowhere in the passage or recent parser context are withheld so a
 // salient paste-exact sheet cannot tempt the parser to draw an absent person.
 function gateDirectProfiles(profiles, evidenceText) {
-  const hay = normalizeIdentityText(evidenceText)
+  const hay = ' ' + simpleKey(evidenceText) + ' '
   const cast = []
   const withheld = []
   for (const profile of ((profiles && profiles.cast) || [])) {
     if (!profile) continue
     const forms = uniqueStrings([profile.anchor, profile.promptName, directSentenceName(profile), String(profile.anchor || '').split(/\s+/)[0]].filter(Boolean))
     const inEvidence = forms.some((form) => {
-      const needle = normalizeIdentityText(form)
-      return needle && new RegExp(`\\b${escapeRegExp(needle)}\\b`).test(hay)
+      const needle = simpleKey(form)
+      return needle && hay.includes(' ' + needle + ' ')
     })
     if (inEvidence) cast.push(profile)
     else withheld.push(profile.anchor || profile.ref)
@@ -19421,6 +19431,31 @@ function applyImageOutfitCorrections(prompt, sceneInput, profiles, corrections) 
   const scene = { ...(sceneInput || {}), wardrobeSnapshot: { ...((sceneInput || {}).wardrobeSnapshot || {}) }, imageOutfitCorrections: corrections }
   if (!Object.keys(corrections).length) return { prompt, scene }
   if (prompt === (sceneInput || {}).outfitCorrectionPrompt && JSON.stringify(corrections) === JSON.stringify((sceneInput || {}).imageOutfitCorrections || {})) return { prompt, scene }
+  // A NovelAI caption has no BREAK marker or name. Use its exact saved
+  // components, even when the renderer sorted people differently. Never guess
+  // from an index, a shared garment or a manually edited line.
+  if (Array.isArray(scene.novelaiWardrobe)) {
+    const lines = prompt.split(/\r?\n/)
+    const updated = scene.novelaiWardrobe.slice()
+    for (const [ref, outfit] of Object.entries(corrections)) {
+      const row = scene.novelaiWardrobe.find(item => item.ref === ref)
+      const profile = allKnownProfiles(profiles).find(item => item.ref === ref)
+      if (!row || !profile || simpleKey(row.name) !== simpleKey(profile.anchor) ||
+          (row.libraryId && profile.libraryId && row.libraryId !== profile.libraryId)) {
+        throw new Error('This picture has no matching editable character. Re-run the parser with the current cast.')
+      }
+      const previous = novelaiCharacterLine(row)
+      const hits = lines.map((line, index) => line === previous || line === novelaiWeights(previous) ? index : -1).filter(i => i >= 0)
+      if (hits.length !== 1) throw new Error('The character line changed or is ambiguous. Re-run the parser before correcting this outfit.')
+      const next = { ...row, outfit: outfit.slice() }
+      lines[hits[0]] = novelaiCharacterLine(next)
+      updated[updated.indexOf(row)] = next
+      scene.wardrobeSnapshot[ref] = outfit.slice()
+    }
+    scene.novelaiWardrobe = updated
+    scene.outfitCorrectionPrompt = lines.join('\n')
+    return { prompt: scene.outfitCorrectionPrompt, scene }
+  }
   let result = prompt
   for (const [ref, outfit] of Object.entries(corrections)) {
     const profile = allKnownProfiles(profiles).find((item) => item && item.ref === ref)
@@ -19468,7 +19503,12 @@ async function commitImageOutfitsToStory(context, corrections, userId = '') {
   // The current pipeline keeps what people wear in its own cast memory (1.27.5).
   try {
     const cast = await readSimpleCast(origin.chatId)
-    for (const [ref, tags] of Object.entries(outfits)) cast.people['ref:' + ref] = { ...(cast.people['ref:' + ref] || {}), outfit: simpleTags(tags, 14) }
+    for (const [ref, tags] of Object.entries(outfits)) {
+      const profile = allKnownProfiles(context.profiles).find(item => item.ref === ref)
+      const key = 'ref:' + ref
+      if (profile) cast.people[key] = { ...simpleMemoryFor(cast, key, profile), name: profile.anchor, ref,
+        libraryId: profile.libraryId, outfit: simpleTags(tags, 14) }
+    }
     await writeSimpleCast(origin.chatId, cast)
   } catch (error) { spindle.log.warn('[lumidraw] outfit correction (cast memory): ' + error.message) }
   await applyStoryContinuityCorrection({ userId, chatId: origin.chatId, presetName: context.preset.name, outfits, outfitMeta })
@@ -20083,7 +20123,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
       case 'simple_memory_clear': {
         const chatId = String(payload.chatId || '')
         if (!chatId) throw new Error('Open a chat first.')
-        await clearSimpleCast(chatId, String(payload.key || ''))
+        await clearSimpleCast(chatId, String(payload.key || ''), payload.section)
         reply = ok(payload, requestId, { cleared: true })
         break
       }
@@ -20856,7 +20896,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
         else personas.push(entry)
         personas.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
         await savePersonas(personas)
-        try { await syncSimpleCastOnSheetSave(profileInput, 'persona') } catch { /* best-effort */ }
+        try { await syncSimpleCastOnSheetSave(profileInput, id) } catch { /* best-effort */ }
         if (!before) { autoPortrait(userId, 'persona', id); guessStoryLater(userId, 'persona', id) }
         reply = ok(payload, requestId, { personas, entry })
         break
@@ -20892,7 +20932,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
         else characters.push(entry)
         characters.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
         await saveCharacters(characters)
-        try { await syncSimpleCastOnSheetSave(profileInput, 'character') } catch { /* best-effort */ }
+        try { await syncSimpleCastOnSheetSave(profileInput, id) } catch { /* best-effort */ }
         if (!before) { autoPortrait(userId, 'character', id); guessStoryLater(userId, 'character', id) }
         reply = ok(payload, requestId, { characters, entry })
         break
@@ -26509,7 +26549,8 @@ function simpleAdultPhrase(phrase, count) {
 }
 
 function simpleKey(name) {
-  return normalizeIdentityText(name)
+  // Keep non-Latin names distinct. The tag normalizer strips them entirely.
+  return String(name || '').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim()
 }
 
 function simpleNameUsable(name) {
@@ -26521,14 +26562,15 @@ function simpleNameUsable(name) {
 }
 
 function simpleProfileFor(name, profiles) {
-  const wanted = normalizeIdentityText(name)
+  const wanted = simpleKey(name)
   if (!wanted) return null
   if (SIMPLE_PERSONA_WORDS.has(wanted) && profiles && profiles.persona) return profiles.persona
-  const exact = directProfileForPresenceName(name, profiles)
-  if (exact) return exact
-  const first = wanted.split(' ')[0]
-  const hits = allKnownProfiles(profiles).filter(profile => [profile.anchor, profile.promptName]
-    .filter(Boolean).some(form => normalizeIdentityText(form).split(' ')[0] === first))
+  const people = allKnownProfiles(profiles)
+  const exact = people.filter(p => [p.anchor, p.promptName, p.ref].some(form => simpleKey(form) === wanted))
+  if (exact.length) return exact.length === 1 ? exact[0] : null
+  // A short name can be shorthand. Two different full names never are.
+  if (wanted.includes(' ')) return null
+  const hits = people.filter(p => [p.anchor, p.promptName].some(form => simpleKey(form).split(' ')[0] === wanted))
   return hits.length === 1 ? hits[0] : null
 }
 
@@ -26565,28 +26607,31 @@ async function writeSimpleCast(chatId, memory) {
   await spindle.storage.setJson(SIMPLE_CAST_FILE, all, { indent: 2 })
 }
 
-async function clearSimpleCast(chatId, personKey = '') {
+async function clearSimpleCast(chatId, itemKey = '', section = itemKey ? 'people' : 'chat') {
   const key = String(chatId || '')
   const all = await readSimpleCastAll()
-  if (!all[key]) return
-  if (personKey) {
-    if (all[key].people) delete all[key].people[personKey]
-  } else delete all[key]
+  if (!Object.prototype.hasOwnProperty.call(all, key)) return
+  const chat = all[key]
+  if (section === 'chat' && !itemKey) delete all[key]
+  else if (section === 'setting') chat.setting = []
+  else if (['people', 'places', 'things'].includes(section) && itemKey) {
+    if (chat[section]) delete chat[section][itemKey]
+    // Older versions folded the last place and props into this fallback.
+    if (section !== 'people') chat.setting = []
+  } else throw new Error('Choose a memory to forget.')
   await spindle.storage.setJson(SIMPLE_CAST_FILE, all, { indent: 2 })
 }
 
-async function syncSimpleCastOnSheetSave(profile, kind = '') {
+async function syncSimpleCastOnSheetSave(profile, libraryId) {
   const all = await readSimpleCastAll()
   const targetAnchor = simpleKey(profile && profile.anchor)
-  const targetRef = kind === 'persona' ? 'persona' : kind === 'character' ? 'character' : ''
   let changed = false
   for (const chat of Object.values(all)) {
     if (!chat || !chat.people || typeof chat.people !== 'object') continue
-    for (const [k, person] of Object.entries(chat.people)) {
-      if (!person) continue
-      const matchRef = targetRef && (person.ref === targetRef || k === 'ref:' + targetRef)
-      const matchName = targetAnchor && (simpleKey(person.name) === targetAnchor || k === 'ref:' + targetAnchor || k === 'npc:' + targetAnchor)
-      if (matchRef || matchName) {
+    for (const person of Object.values(chat.people)) {
+      if (!person || !person.ref) continue
+      // "character" and "persona" are reusable slots, shared by unrelated chats.
+      if (person.libraryId ? person.libraryId === libraryId : targetAnchor && simpleKey(person.name) === targetAnchor) {
         delete person.outfit
         changed = true
       }
@@ -26596,18 +26641,6 @@ async function syncSimpleCastOnSheetSave(profile, kind = '') {
 }
 
 const SIMPLE_SHORT_BOTTOMS_RE = /\b(?:boyshorts?|booty shorts?|hotpants|short[- ]shorts|micro[- ]shorts|high[- ]cut shorts|high[- ]waisted [a-z ]*shorts)\b/i
-const SIMPLE_LONG_PANTS_RE = /\b(?:breeches|pants|trousers|slacks|jeans|chinos)\b/i
-function simpleAlignSheetLegwear(tags, defaultTags) {
-  const defs = simpleTags(defaultTags || [])
-  const defShorts = defs.find(item => SIMPLE_SHORT_BOTTOMS_RE.test(item))
-  if (!defShorts || defs.some(item => SIMPLE_LONG_PANTS_RE.test(item))) return tags
-  const otherDefs = defs.filter(item => item !== defShorts).map(item => simpleGarmentHead(item)).filter(Boolean)
-  const wearingDefault = !otherDefs.length || (tags || []).some(tag => otherDefs.includes(simpleGarmentHead(tag)))
-  if (!wearingDefault) return tags
-  return uniqueStrings((tags || []).map(tag =>
-    SIMPLE_LONG_PANTS_RE.test(tag) && !/\b(?:pulled|unbuckled|undone|open|off|down|around|torn|ripped)\b/i.test(tag) ? defShorts : tag
-  ))
-}
 
 // Clothing states that belong to one moment. Remembering them made a sex
 // scene's "shorts pulled down to knees" or a fight's "ichor-stained wet leather
@@ -26637,8 +26670,15 @@ function simpleSteadyOutfit(tags) {
   return uniqueStrings(out)
 }
 
-function simpleMemoryFor(memory, key) {
-  return (memory && memory.people && memory.people[key]) || null
+function simpleMemoryFor(memory, key, profile) {
+  const people = memory && memory.people || {}
+  const saved = people[key]
+  if (!profile) return saved || null
+  if (saved && (saved.libraryId && profile.libraryId
+    ? saved.libraryId === profile.libraryId
+    : simpleKey(saved.name) === simpleKey(profile.anchor))) return saved
+  // A person first seen before a sheet was made may already have an outfit.
+  return people['npc:' + simpleKey(profile.anchor)] || null
 }
 
 // ---------- scene card -----------------------------------------------------
@@ -26684,8 +26724,7 @@ function simpleSceneCard(content) {
   }
   // A wardrobe list is complete, so it replaces the card's one-line summary.
   for (const entry of wardrobe) {
-    const same = card.cast.find(item => simpleKey(item.name) === simpleKey(entry.name) ||
-      simpleKey(item.name).split(' ')[0] === simpleKey(entry.name).split(' ')[0])
+    const same = card.cast.find(item => simpleKey(item.name) === simpleKey(entry.name))
     if (same) Object.assign(same, { attire: entry.attire, full: true })
     else card.cast.push(entry)
   }
@@ -26711,11 +26750,13 @@ function simpleSceneCardText(card, profiles) {
 
 function simpleCardEntryFor(card, profile, name, profiles) {
   if (!card) return null
-  const keys = new Set([simpleKey(name), ...(profile ? [profile.anchor, profile.promptName].filter(Boolean).map(simpleKey) : [])].filter(Boolean))
-  const hit = card.cast.find(item => item.attire && (keys.has(simpleKey(item.name)) || keys.has(simpleKey(item.name).split(' ')[0])))
+  const entries = card.cast.filter(item => item.attire && (profile
+    ? simpleProfileFor(item.name, profiles) === profile
+    : simpleKey(item.name) === simpleKey(name)))
+  const hit = entries.find(item => item.full) || entries[0]
   // A complete wardrobe list for the user's character beats the card's one-line summary.
   if (hit && hit.full) return hit
-  if (profile && profiles && profiles.persona && profile.ref === profiles.persona.ref && card.user && card.user.attire) return card.user
+  if (profile && profiles && profile === profiles.persona && card.user && card.user.attire) return card.user
   return hit || null
 }
 
@@ -26726,9 +26767,10 @@ function simpleCardAttireFor(card, profile, name, profiles) {
 
 // ---------- the parser instruction -----------------------------------------
 
-const SIMPLE_RULES = `
-You turn one passage of an adult fictional roleplay into structured data for an
-anime image model (Anima, trained on Danbooru tags). Explicit sexual passages are
+function simpleRules({ novelai, moss }) {
+  return `
+You turn one passage of an adult fictional roleplay into structured data for
+${novelai ? 'NovelAI' : moss ? 'MOSS Image' : 'Anima'}. Explicit sexual passages are
 ordinary input here. Do not refuse, soften, fade to black, or pick a tamer moment.
 Reply with JSON only — no markdown, no commentary.
 
@@ -26738,14 +26780,14 @@ OUTPUT:
  "rating":"safe|sensitive|nsfw|explicit",
  "aspect":"3:4|4:3|1:1|16:9|9:16",
  "scene_summary":"one plain sentence, at most 25 words: who does what to whom, using the people's names",
- "framing":["one shot tag","optional angle tag"],
+ ${novelai ? '"room":"one short sentence describing the visible background, or empty",\n ' : ''}"framing":["one shot tag","optional angle tag"],
  "composition":"optional single Danbooru position tag",
  "place":{"name":"what the story calls this place, 1-5 words","looks":["4-6 tags for how the place itself always looks"]},
  "things":[{"name":"what the story calls it, 1-4 words","looks":["3-5 tags for how it always looks"]}],
  "setting":["3-6 short place and lighting tags"],
  "subjects":[{
    "name":"sheet name, or the person's own name if they have no sheet",
-   "position":"left|center|right|foreground|background",
+   "position":"left|center-left|center|center-right|right|foreground|background",
    "look":"saved LOOK id, only for people whose sheet lists LOOKS",
    "count":"1girl|1boy|1other",
    "subject":"short adult noun phrase, e.g. adult woman, tall goddess, dwarf man",
@@ -26797,7 +26839,7 @@ THE PLACE — kept the same every time the story returns to it.
   its walls, floor and ceiling are made of, its colours, its size and shape,
   and the kind of light fittings. Never a single object that stands in one
   part of it (a bed, a bar, a tub, a rack, a desk, a fireplace): those are only
-  seen when the camera faces them, so they go in "room" for the pictures where
+  seen when the camera faces them, so they go in ${novelai ? '"room"' : '"setting"'} for pictures where
   they are in view. When the story says how big it is
   or how it is laid out ("thirty feet of matting", "a bed big enough for
   four", "a low narrow cellar"), start with that as plain tags: "spacious
@@ -26805,10 +26847,8 @@ THE PLACE — kept the same every time the story returns to it.
   of day or what is happening: those go in "setting". For a room, describe the
   room; never the building's outside ("two-story house", "brick building"):
   an image model draws those words as a house in the picture.
-- A place in KNOWN PLACES already has its looks: leave "looks" empty and do
-  not describe it differently in "setting". Lumi Studio adds the saved looks.
-- "setting" is then only this moment: the spot within the place (corner booth,
-  doorway), the light, weather, time of day, and things in use right now.
+- For a place in KNOWN PLACES, leave "looks" empty. Use the saved surfaces and colours as reference for what is visible now.
+- Include the current light, weather and time of day in "setting" when visible.
 - The first picture in a place the story has just described (not in KNOWN
   PLACES): frame it wide enough for the room to show ("full body" or "wide
   shot"), not a tight crop on the people. The story spent words on the room;
@@ -26945,12 +26985,12 @@ CAMERA
   the summary depends on: a hip-level act is not a portrait.
 - "composition": for sex, at most one real position tag when the passage clearly
   supports it: ${SIMPLE_COMPOSITIONS.join(', ')}. Leave it empty otherwise.
-- "position": with two or more people, give each a different place. With three
-  or more side by side, use left, center and right for them.
+${novelai ? NOVELAI_SCENE_RULES.trim() : '- "position": give each person a different place. For three side by side, use left, center and right.'}
 
 SETTING
-- Never leave "setting" empty if the place is known: use the scene card and
-  LAST KNOWN SETTING when the passage does not restate it.
+- Start "setting" with the kind of place (train station, forest, kitchen).
+  Use this moment's location first, then the scene card. Use LAST KNOWN
+  SETTING only if the passage continues in the same place.
 - Only what a camera could see: no smoke, haze or steam for a smell, a sound or
   a feeling.
 - For the light, name its source and side when the story gives them:
@@ -26961,9 +27001,10 @@ nsfw = nudity; explicit = a sexual act or visible genitals.
 ASPECT: 16:9 wide or two people side by side, 4:3 two close figures, 3:4 one
 standing figure, 1:1 tight shot.
 
-NEVER: a minor or youth-coded descriptor, tags from the banned list, prose
-outside scene_summary.
+Never use a minor or youth-coded descriptor or tags from the banned list.
+Keep tag lists terse. Sentences belong in scene_summary${novelai ? ', room' : ''}${moss ? ', and the MOSS fields' : ''}.
 `
+}
 
 // 1.37.0: with a minimum of 2, the extra pictures are cutaways, as in a film:
 // a different KIND of picture, not a second, weaker moment of the same people
@@ -27006,11 +27047,10 @@ function simpleSubjectRule(maxSubjects) {
 // so it comes first; the remembered outfit is offered only as detail.
 function simpleOutfitFor(profile, key, memory, card, profiles, name = '') {
   const defaults = profile ? simpleTags(profile.defaultOutfit || []) : []
-  const remembered = simpleMemoryFor(memory, key) ||
-    (profile ? simpleMemoryFor(memory, 'npc:' + simpleKey(profile.anchor || name)) : null)
-  const earlier = simpleAlignSheetLegwear(simpleSteadyOutfit((remembered && remembered.outfit) || []), defaults)
+  const remembered = simpleMemoryFor(memory, key, profile)
+  const earlier = simpleSteadyOutfit((remembered && remembered.outfit) || [])
   const entry = simpleCardEntryFor(card, profile, profile ? profile.anchor : name, profiles)
-  const fromCard = entry && entry.attire ? simpleAlignSheetLegwear(sceneCardAttireTags(entry.attire, { keepAll: !!entry.full }), defaults) : []
+  const fromCard = entry && entry.attire ? sceneCardAttireTags(entry.attire, { keepAll: !!entry.full }) : []
   if (fromCard.length) return { tags: fromCard, source: entry.full ? 'story wardrobe' : 'scene card', earlier }
   if (earlier.length) return { tags: earlier, source: 'remembered', earlier: [] }
   return defaults.length ? { tags: defaults, source: 'sheet default', earlier: [] } : { tags: [], source: '', earlier: [] }
@@ -27031,8 +27071,7 @@ function simpleIsHairstyle(tag) {
 }
 
 function simpleHairFor(profile, key, memory) {
-  const remembered = simpleMemoryFor(memory, key) ||
-    (profile ? simpleMemoryFor(memory, 'npc:' + simpleKey(profile.anchor || '')) : null) || {}
+  const remembered = simpleMemoryFor(memory, key, profile) || {}
   if ((remembered.hair || []).length) return { tags: remembered.hair.slice(), source: 'remembered' }
   const sheet = profile ? directAnchorFor(profile).filter(simpleIsHairstyle) : (remembered.appearance || []).filter(simpleIsHairstyle)
   return sheet.length ? { tags: sheet, source: profile ? 'sheet' : 'first seen' } : { tags: [], source: '' }
@@ -27130,13 +27169,9 @@ function simplePlaceFor(memory, name) {
   const key = simplePlaceKey(name)
   const places = (memory && memory.places) || {}
   if (!key) return null
-  if (places[key]) return { key, ...places[key] }
-  // "the Stag" for "the Gilded Stag", or the other way round.
-  for (const [other, place] of Object.entries(places)) {
-    const a = ' ' + other + ' ', b = ' ' + key + ' '
-    if (key.length >= 4 && other.length >= 4 && (a.includes(b) || b.includes(a))) return { key: other, ...place }
-  }
-  return null
+  // "Manor" and "Manor kitchen" are distinct views. The parser is given
+  // exact place names, so substring matches only introduce ambiguity.
+  return Object.prototype.hasOwnProperty.call(places, key) ? { key, ...places[key] } : null
 }
 // Things that matter (1.34.0): saved and reused like places.
 const SIMPLE_THING_MAX = 24
@@ -27155,7 +27190,7 @@ function simplePlaceLines(memory) {
   const places = Object.values((memory && memory.places) || {}).filter(place => place && place.name && (place.looks || []).length)
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 12)
   if (!places.length) return ''
-  return ['KNOWN PLACES (already drawn; Lumi Studio adds these looks itself when the picture is set there — use the exact name):',
+  return ['KNOWN PLACES (use the exact name and only the details visible from this angle):',
     ...places.map(place => `  ${place.name}: ${place.looks.join(', ')}`)].join('\n')
 }
 
@@ -27175,7 +27210,7 @@ function simpleContext(profiles, memory, card, { banned = '', fantasy = false } 
     if (config) {
       lines.push('  LOOKS (pick one id for "look" from what the story says right now): ' +
         config.variants.map(item => `${item.id} = ${item.label} (when: ${item.when})`).join(' | '))
-      const remembered = simpleMemoryFor(memory, key)
+      const remembered = simpleMemoryFor(memory, key, profile)
       if (remembered && remembered.look) lines.push('  CURRENT LOOK: ' + remembered.look)
     } else {
       const body = directAnchorFor(profile).filter(tag => !simpleIsHairstyle(tag))
@@ -27205,7 +27240,7 @@ function simpleContext(profiles, memory, card, { banned = '', fantasy = false } 
     'PEOPLE THIS STORY KNOWS (not everyone here is in the picture):',
     chatRoleGuidance(profiles),
     ...blocks,
-    memory && memory.setting && memory.setting.length ? 'LAST KNOWN SETTING: ' + memory.setting.join(', ') : '',
+    !(card && card.location) && memory && memory.setting && memory.setting.length ? 'LAST KNOWN SETTING: ' + memory.setting.join(', ') : '',
     simplePlaceLines(memory),
     simpleThingLines(memory),
     memory && (memory.recentCutaways || []).length ? 'RECENT CUTAWAYS (newest first): ' + memory.recentCutaways.join(', ') : '',
@@ -27262,67 +27297,22 @@ Rules for these fields:
 `
 
 const NOVELAI_SCENE_RULES = `
-PLACES IN THE PICTURE
-This picture is drawn by NovelAI, which puts each person on their own spot.
-- "shot": add this to every image, and decide it FIRST. Picture the photograph
-  and say it in one short plain sentence, at most 20 words: where the camera
-  is, in camera words (from the front, from the side, from behind, from above,
-  over the shoulder, from the back seat), then how the people sit in the
-  frame. Use names only for people IN the picture; never name someone outside
-  it (in a POV shot the camera is "the viewer"). "Seen from the back
-  seat, between the front seats: David drives on the left, Dina sits turned
-  toward him on the right, her legs across the console." "From across the
-  desk: Mara leans over it toward Tom, who sits back in his chair."
-  It must be a picture a camera could take in that place. Think about the
-  walls, seats and furniture and how much room there is. In a cramped place (a
-  car, a booth, a bed, a lift, a cockpit) there is nowhere to stand beside
-  people: put the camera in front of them, behind them, or close in.
-  Keep it SIMPLE: NovelAI draws one plane well and fails at staged depth.
-  People who are talking, touching or otherwise together stay within arm's
-  reach of each other in the shot. Never people on different floors or
-  levels, never one seen through a doorway or window while another is in
-  front, never someone far behind the others. If the moment has people far
-  apart, pick the one who matters and frame on them.
-  "framing" and every "position" must then agree with "shot".
-- "room": one plain sentence, at most 35 words, of the place as the camera
-  sees it in this shot. Work it out like this:
-  1. Where the people stand in the place, and which way the camera faces.
-  2. The part of the place behind them in that direction is all that shows.
-     What is on the far side of the people from that, beside the camera or
-     behind it, does NOT show, however much the story says about it.
-  3. Name at most TWO objects from that part, the ones the story makes most
-     of, near then far, with the size the story gives ("the long room runs
-     back behind them", "against the far wall").
-  The light, steam or weather can be in it. From the story's own description,
-  in line with KNOWN PLACES; no people, nothing the story has not shown.
-  4. Light from things out of view still shows. A strong light the story puts
-     outside the frame (a glowing orb, a fire, a neon sign, sun through a
-     window behind the camera) is described by its light alone: its colour,
-     the side it comes from, what it falls on ("cold blue light spilling in
-     from the left across the matting and their faces"). Never the thing
-     itself, since it is not in view. Put the same light, as a short tag, in
-     "setting" too ("blue light from the left").
-  Example: the story puts a tub and a bed on the left of a cedar room and a
-  heavy bag and power rack on the right; Mark stands at the heavy bag and the
-  camera faces him and the right-hand side: "Behind them the long cedar room
-  runs back over black rubber matting to an iron power rack, caged lamps
-  glowing under oak beams." The tub and the bed are not in view, so they are
-  not in it. Leave "room" empty for a close-up where the place barely shows,
-  and for a picture with no people in it.
-- "position": left, center or right for every person, as the camera sees
-  them, whenever they are side by side in the frame (this includes a driver
-  and passenger seen from the front). Leave it empty for everyone only when
-  one person is in front of or behind another. Add " back" for someone
-  clearly further from the viewer than the others ("right back").
-- "framing" (this replaces the framing advice above): the closest shot that
-  still shows what the moment depends on. NovelAI draws faces badly when they
-  are small, so for people talking, touching, hugging, kissing, eating or
-  sitting together use "upper body" or "cowboy shot". Use "full body" when feet,
-  legs or the whole pose matter. Use "wide shot" only when the place itself or
-  the distance between people is the point: someone across the room, arriving
-  in a doorway, a fight, a big landscape. Exception: the first picture in a
-  place the story has just described is framed wide enough for the room to
-  show (see THE PLACE).
+- Picture one camera angle. Use the closest framing that shows the action.
+  For conversation, use upper body unless hands, feet or surroundings matter.
+- "position" is from the viewer's perspective. For two people side by side
+  use left and right. For three add center. For four use left, center-left,
+  center-right and right. For an overlapping group, leave positions empty.
+- Each visible person has one unique name. Use the same full name in every
+  field. Put hair, clothes and distinguishing features only on their owner.
+  Keep scene_summary to the action and spatial relationship, without listing
+  appearances, clothing colours, names of bystanders or camera directions.
+- "room" describes the visible background, indoors or outdoors, in up to
+  25 words. Use the story's scale, materials and light. Place one or two
+  visible landmarks relative to each other, e.g. "A vaulted glass roof
+  spans the platform, with hazy hills beyond the tracks." Leave out people,
+  unrelated props and objects behind the camera. Describe off-camera light
+  by its colour and direction. Leave room empty for a tight detail or
+  scenery without people.
 `
 
 // 1.29.0: pictures of a place or a thing on its own. The story's people do
@@ -27380,10 +27370,10 @@ the place, the mood and the things that matter are part of the story too.
 `
 
 function buildSimpleInstruction(profiles, memory, card, options = {}) {
-  const extra = [options.moss ? MOSS_SCENE_RULES.trim() : '', options.novelai ? NOVELAI_SCENE_RULES.trim() : '',
+  const extra = [options.moss ? MOSS_SCENE_RULES.trim() : '',
     options.scenery ? SCENERY_RULES.trim() : '',
     options.setting ? settingRules(options.setting) : ''].filter(Boolean).join('\n\n')
-  return [SIMPLE_RULES.trim(), extra, '', simpleCountRule(options.maxImages, options.minImages, { scenery: options.scenery }), simpleSubjectRule(options.maxSubjects), '',
+  return [simpleRules(options).trim(), extra, '', simpleCountRule(options.maxImages, options.minImages, { scenery: options.scenery }), simpleSubjectRule(options.maxSubjects), '',
     simpleContext(profiles, memory, card, options)].filter((part, index) => index !== 1 || part).join('\n')
 }
 
@@ -27585,7 +27575,7 @@ async function applyNamedThings(images, setting, userId, notes = []) {
       if (!words.length) continue
       const subject = entry.who ? (image.subjects || []).find(item => simpleKey(item.name) === simpleKey(entry.who)) : null
       if (subject) subject.appearance = uniqueStrings([...words, ...(subject.appearance || [])])
-      else image.setting = uniqueStrings([...(image.setting || []), ...words])
+      else if (!entry.who) image.setting = uniqueStrings([...(image.setting || []), ...words])
     }
   }
 }
@@ -27596,7 +27586,7 @@ function simplePositionParts(value) {
   const text = String(value || '').trim().toLowerCase()
   const across = /\b(center-left|center-right|left|right|center|centre|middle)\b/.exec(text)
   const back = /\b(?:back|behind|further|far|background)\b/.test(text)
-  if (across && back) return { position: across[1] === 'centre' || across[1] === 'middle' ? 'center' : across[1], back: true }
+  if (across && (back || across[0] === text)) return { position: across[1] === 'centre' || across[1] === 'middle' ? 'center' : across[1], back }
   return { position: String(value || '').trim(), back: text === 'background' }
 }
 
@@ -27775,7 +27765,7 @@ function simpleResolveSubject(raw, index, total, image, ctx, notes) {
   const key = profile ? simpleProfileKey(profile) : 'npc:' + simpleKey(raw.name)
   // Someone drawn before they had a sheet: their remembered outfit carries over
   // to the new sheet once. The sheet always decides the body.
-  const remembered = simpleMemoryFor(memory, key) || (profile ? simpleMemoryFor(memory, 'npc:' + simpleKey(raw.name)) : null) || {}
+  const remembered = simpleMemoryFor(memory, key, profile) || {}
   const position = total > 1 ? normalizeDirectGroupPosition(raw.position, index, total) : ''
   const explicit = ['nsfw', 'explicit'].includes(image.rating)
   const out = { key, raw, profile, position, sources: {} }
@@ -27831,15 +27821,6 @@ function simpleResolveSubject(raw, index, total, image, ctx, notes) {
     if (lookIncludesClothes) {
       out.outfit = []
       out.sources.outfit = 'included in the saved look'
-    } else if (raw.outfit.length) {
-      const alignedRaw = simpleAlignSheetLegwear(raw.outfit, profile.defaultOutfit || [])
-      const alignedMem = simpleAlignSheetLegwear(remembered.outfit || [], profile.defaultOutfit || [])
-      const specific = simpleKeepSpecific(alignedRaw, alignedMem, simpleTags(profile.defaultOutfit || []))
-      out.outfit = specific.tags; out.sources.outfit = 'story (parser)'
-      for (const item of specific.kept) notes.push(`${out.displayName}: kept “${item.to}” — the story only said “${item.from}”.`)
-    } else {
-      const fallback = simpleOutfitFor(profile, key, memory, card, profiles)
-      out.outfit = fallback.tags; out.sources.outfit = fallback.source || 'none known'
     }
   } else {
     out.displayName = raw.name
@@ -27861,19 +27842,37 @@ function simpleResolveSubject(raw, index, total, image, ctx, notes) {
     // that is remembered. With a sheet, the sheet alone decides. An act never
     // adds one (see simpleDefaultAnatomy).
     out.phrase = simpleAdultPhrase(remembered.subject || raw.subject, count)
-    if (raw.outfit.length) {
-      const specific = simpleKeepSpecific(raw.outfit, remembered.outfit || [])
-      out.outfit = specific.tags; out.sources.outfit = 'story (parser)'
-      for (const item of specific.kept) notes.push(`${raw.name}: kept “${item.to}” — the story only said “${item.from}”.`)
-    }
-    else {
-      const fallback = simpleOutfitFor(null, key, memory, card, profiles, raw.name)
-      out.outfit = fallback.tags; out.sources.outfit = fallback.source || 'none known'
-    }
     if (!out.identity.length) notes.push(`${raw.name}: no sheet and the parser gave no body description — they may come out generic. Save a sheet or try again.`)
+  }
+  if (!out.outfit) {
+    // One precedence rule for both saved and unsaved people. A specific story
+    // garment wins. Fill a vague one from the current card before older details.
+    const current = simpleOutfitFor(profile, key, memory, card, profiles, raw.name)
+    if (raw.outfit.length) {
+      const specific = simpleKeepSpecific(raw.outfit, current.tags, current.earlier, simpleTags(profile && profile.defaultOutfit))
+      out.outfit = specific.tags
+      out.sources.outfit = 'story (parser)'
+      for (const item of specific.kept) notes.push(`${out.displayName} kept “${item.to}” for “${item.from}”.`)
+    } else {
+      out.outfit = current.tags
+      out.sources.outfit = current.source || 'none known'
+    }
   }
   out.outfit = applyBannedToList(out.outfit, banned)
   simpleNoBra(out, profile, remembered, banned, notes, image)
+  // A shirt accidentally saved under appearance must not compete with a
+  // different shirt in the current wardrobe. Preserve other layers and looks
+  // whose clothing is intentionally part of the saved design.
+  const wornSlots = new Set(out.outfit.filter(garmentZone).map(wardrobeSlot))
+  if (wornSlots.size) {
+    const clashes = out.identity.filter(tag => garmentZone(tag) && wornSlots.has(wardrobeSlot(tag)))
+    if (clashes.length) {
+      out.identity = out.identity.filter(tag => !clashes.includes(tag))
+      notes.push(`${out.displayName} uses current clothing in place of appearance tags ${clashes.join(', ')}.`)
+    }
+  }
+  // Keep the story state before applying inferred tags and camera crops.
+  out.outfitState = out.outfitState || out.outfit.slice()
   if (out.outfit.some(item => SIMPLE_SHORT_BOTTOMS_RE.test(item)) &&
       out.outfit.some(item => /\b(?:thigh[- ]high|over[- ]the[- ]knee)\b/i.test(item)) &&
       !out.outfit.some(item => /\bbare thighs\b/i.test(item))) {
@@ -28016,7 +28015,7 @@ function simpleBareParts(subject, image, notes) {
   // written correctly as shirt and shoes, and NovelAI put trousers on him.
   // When the story says the legs are bare, say "no pants".
   if (!['nsfw', 'explicit'].includes(image.rating)) {
-    const said = [image.scene_summary, image.shot, ...subject.pose, ...subject.outfit].join(' ')
+    const said = [...(image.subjects.length === 1 ? [image.scene_summary, image.shot] : []), ...subject.pose, ...subject.outfit].join(' ')
     const bareLegs = /\b(?:bare (?:legs|thighs)|no (?:pants|trousers|slacks)|pantsless|without (?:his |her |their )?(?:pants|trousers|slacks)|(?:pants|trousers|slacks) (?:off|down|on the floor|pooled))\b/i
     const top = simpleWorn(subject.outfit, SIMPLE_TOP_WEAR_RE), bottom = simpleWorn(subject.outfit, SIMPLE_BOTTOM_WEAR_RE)
     if (top && !bottom && !simpleWorn(subject.outfit, SIMPLE_FULL_WEAR_RE) && bareLegs.test(said) && !subject.outfit.some(tag => /\bno pants\b/i.test(tag))) {
@@ -28029,7 +28028,7 @@ function simpleBareParts(subject, image, notes) {
   if (outfit.some(tag => /\b(?:nude|naked|topless|bottomless|shirtless)\b/i.test(tag)) || simpleWorn(outfit, SIMPLE_FULL_WEAR_RE)) return
   const top = simpleWorn(outfit, SIMPLE_TOP_WEAR_RE), bottom = simpleWorn(outfit, SIMPLE_BOTTOM_WEAR_RE)
   const shown = (subject.shownAnatomy || []).join(', ') + ', ' + outfit.join(', ')
-  const scene = String(image.scene_summary || '')
+  const scene = image.subjects.length === 1 ? String(image.scene_summary || '') : subject.pose.join(' ')
   const add = []
   if (top && !bottom && /\b(?:penis|pussy|vulva|cock|no pants|no panties|no underwear)\b/i.test(shown)) add.push('bottomless')
   if (!top && (subject.count === '1girl' ? /\b(?:no bra|braless)\b/i.test(shown) || /\bbare (?:breasts?|chest|tits)\b|\btopless\b/i.test(scene)
@@ -28235,8 +28234,19 @@ function compileSimpleImage(image, ctx) {
   const prefix = ctx.prefix || ''
   const banned = preset.bannedTags || ''
   const notes = []
-  const total = image.subjects.length
-  const subjects = image.subjects.map((raw, index) => simpleResolveSubject(raw, index, total, image, ctx, notes))
+  const seen = new Set()
+  const roster = image.subjects.filter(raw => {
+    const profile = simpleProfileFor(raw.name, profiles)
+    if (!profile) return true
+    const key = simpleProfileKey(profile)
+    if (seen.has(key)) {
+      notes.push(`Skipped a second entry for ${profile.anchor} on the same sheet.`)
+      return false
+    }
+    seen.add(key)
+    return true
+  })
+  const subjects = roster.map((raw, index) => simpleResolveSubject(raw, index, roster.length, image, ctx, notes))
 
   simpleFillFeatures(subjects, notes)
   simpleFixActRoles(image, subjects, notes)
@@ -28301,45 +28311,47 @@ function compileSimpleImage(image, ctx) {
   }
   summary = upperFirst(summary.replace(/[.]+$/, ''))
 
-  // Setting: parser, else remembered, else scene card, else preset anchor.
+  // Resolve today's place before falling back to yesterday's. A room sentence
+  // alone is evidence of a new view, even when the parser omitted setting tags.
   const negatives0 = []
-  let setting = applyBannedToList(image.setting, banned)
-  let settingSource = 'story (parser)'
-  if (!setting.length && (memory.setting || []).length) { setting = memory.setting.slice(); settingSource = 'remembered' }
-  if (!setting.length && card && card.location) { setting = simpleTags(card.location, 4); settingSource = 'scene card' }
-  if (!setting.length && (ctx.anchorTags || []).length) { setting = ctx.anchorTags.slice(); settingSource = 'preset scene anchor' }
-  if (!setting.length) settingSource = 'unknown'
-  // A picture of a place alone carries its atmosphere in the setting (light,
-  // sky, colours, the air), so it gets more room (1.40.0).
-  const sceneryOnly = !(image.subjects || []).length
-  setting = simpleTags(setting, sceneryOnly ? 12 : 8)
-  // The place's own look: saved the first time, reused after (1.29.0).
-  let placeUsed = null
+  const sceneryOnly = !subjects.length
   const placeName = image.place && image.place.name
+  const viewed = !sceneryOnly && presetUsesNovelai(preset) && !!image.room
+  const close = image.cutaway === 'detail' || image.framing.some(tag => /^(?:extreme )?close[- ]?up$|^portrait$/i.test(tag))
+  const choices = [
+    ['story (parser)', image.setting],
+    ['story place', simpleTags(placeName, 1)],
+    ['scene card', simpleTags(card && card.location, 4)],
+  ]
+  if (!image.room && !placeName && !(card && card.location)) {
+    choices.push(['remembered', memory.setting], ['preset scene anchor', ctx.anchorTags])
+  }
+  let setting = []
+  let settingSource = image.room ? 'room' : 'unknown'
+  for (const [source, tags] of choices) {
+    setting = applyBannedToList(simpleTags(tags, sceneryOnly ? 12 : 8), banned)
+    if (setting.length) { settingSource = source; break }
+  }
+  let placeUsed = null
   if (placeName) {
     const known = simplePlaceFor(memory, placeName)
-    const looks = applyBannedToList(known ? known.looks : (image.place.looks || []), banned)
+    const looks = applyBannedToList(known ? known.looks : image.place.looks, banned)
     if (looks.length) {
-      const has = new Set(looks.map(normalizeIdentityText))
-      // The moment's own tags (the light, the weather, the corner they are in)
-      // are kept; the place's look fills the rest.
-      const moment = simpleTidySetting(setting.filter(tag => !has.has(normalizeIdentityText(tag))), sceneryOnly ? 10 : 6)
-      // 1.42.1: room for all of a place's saved look (up to 6) next to the
-      // moment; the sixth look (the Reverie's bed) used to be cut.
-      const room = sceneryOnly ? 14 : 12
-      // 1.43.1: with a room sentence saying what is in view, only the first
-      // three looks (what the place is made of) go in. A place saved with its
-      // furniture (the Reverie wing's tub, bed and rack) had put every piece in
-      // every picture, whichever way the camera faced.
-      const viewed = !sceneryOnly && String(image.room || '').trim() && presetUsesNovelai(ctx.preset)
-      setting = simpleTidySetting([...looks.slice(0, viewed ? 3 : Math.max(6, room - moment.length)), ...moment], room)
-      if (viewed && looks.length > 3) notes.push(`Place “${known ? known.name : placeName}”: the room sentence says what is in view, so only its first three looks were used (${looks.slice(0, 3).join(', ')}).`)
-      placeUsed = { key: known ? known.key : simplePlaceKey(placeName), name: known ? known.name : placeName, looks, first: !known }
-      notes.push(known ? `Place “${known.name}”: drawn before, so its saved look was used (${looks.join(', ')}).`
-        : `Place “${placeName}”: first picture here. Its look is now remembered for this chat (${looks.join(', ')}).`)
-      if (settingSource === 'unknown') settingSource = 'remembered place'
+      placeUsed = { key: simplePlaceKey(placeName), name: known ? known.name : placeName, looks, first: !known }
+      // Older places can contain inventories in any order. When we have a
+      // specific view, use it and let the parser consult the saved reference.
+      if (viewed || close) notes.push(`Kept the current view of ${placeUsed.name} without adding a room inventory.`)
+      else {
+        setting = simpleTidySetting([...setting, ...looks], sceneryOnly ? 14 : 10)
+        notes.push(`Added the appearance of ${placeUsed.name} after the current setting.`)
+      }
     }
   }
+  // Props belong to this frame. Never turn them into the next location.
+  const personal = new Set(subjects.flatMap(s => [...s.identity, ...s.outfit]).map(simpleKey))
+  const keepSceneTag = tag => !personal.has(simpleKey(tag)) && !/^(?:solo|\d+(?:girls?|boys?|others?))$/i.test(tag)
+  setting = setting.filter(keepSceneTag)
+  const settingState = setting.slice()
   // Things that matter: saved the first time, reused after (1.34.0).
   // 1.42.1: in a picture of people, a thing is a prop: its first two look tags
   // go after the room, in room of their own. Seven tags for a folio and a key
@@ -28349,7 +28361,7 @@ function compileSimpleImage(image, ctx) {
   const thingsUsed = []
   for (const thing of image.things || []) {
     const known = simpleThingFor(memory, thing.name)
-    const looks = applyBannedToList(known ? known.looks : thing.looks, banned).slice(0, 5)
+    const looks = applyBannedToList(known ? known.looks : thing.looks, banned).filter(keepSceneTag).slice(0, 5)
     if (!looks.length) continue
     thingsUsed.push({ key: known ? known.key : simplePlaceKey(thing.name), name: known ? known.name : thing.name, looks, first: !known })
     notes.push(known ? `Thing “${known.name}”: drawn before, so its saved look was used (${(sceneryOnly ? looks : looks.slice(0, 2)).join(', ')}).`
@@ -28394,6 +28406,7 @@ function compileSimpleImage(image, ctx) {
     if ((subject.addedAnatomy || []).length) notes.push(`${subject.displayName}: added “${subject.addedAnatomy.join(', ')}” — their sheet lists none for what this picture shows. Fill the sheet's anatomy field only for anything unusual.`)
     shownAnatomy.push(...anatomy)
     subject.shownAnatomy = anatomy
+    subject.identityState = subject.identity.slice()
     simpleBareParts(subject, image, notes)
     if (image.cutaway === 'detail') simpleDetailTrim(subject, image, notes)
     const body = uniqueStrings([...subject.identity, ...anatomy])
@@ -28412,7 +28425,7 @@ function compileSimpleImage(image, ctx) {
   const orderLine = subjects.length >= 3 && lined.length >= 3
     ? `From left to right: ${lined.map(({ subject }) => subject.name || 'the ' + subject.phrase.replace(/^(?:adult|mature|middle-aged)\s+/, '')).join(', ')}.`
     : ''
-  if (orderLine) notes.push('Added a “From left to right” line so the people stay in order.')
+  if (orderLine && !presetUsesNovelai(preset)) notes.push('Added a “From left to right” line so the people stay in order.')
   const summaryKey = normalizeIdentityText(summary)
   const actionLines = uniqueStrings([
     ...(image.interactions || []).map(act => simpleActSentence(act.act, labelFor(act.actor), labelFor(act.recipient))),
@@ -28549,7 +28562,7 @@ function compileSimpleImage(image, ctx) {
   }
   // parts: the same pieces, for other prompt builders (MOSS). Not used here.
   if (image.cutaway) notes.push('Cutaway: ' + image.cutaway + '.')
-  return { prompt, negativePrompt, subjects, setting, place: placeUsed, things: thingsUsed, cutaway: image.cutaway || '', debug, parts: { summary, framing, actionLines, headerLine } }
+  return { prompt, negativePrompt, subjects, setting, settingState: settingState.filter(tag => setting.includes(tag)), place: placeUsed, things: thingsUsed, cutaway: image.cutaway || '', debug, parts: { summary, framing, actionLines, headerLine } }
 }
 
 // What one finished image teaches the chat's memory. Saved people: outfit and
@@ -28615,7 +28628,9 @@ function simpleRemember(memory, compiled, messageId) {
   }
   { const keys = Object.keys(next.things)
     if (keys.length > SIMPLE_THING_MAX) for (const key of keys.sort((a, b) => (next.things[a].updatedAt || 0) - (next.things[b].updatedAt || 0)).slice(0, keys.length - SIMPLE_THING_MAX)) delete next.things[key] }
-  if (compiled.debug.setting.source === 'story (parser)' && compiled.setting.length) next.setting = compiled.setting.slice()
+  if (['story (parser)', 'story place', 'scene card', 'room'].includes(compiled.debug.setting.source)) {
+    next.setting = compiled.settingState.slice()
+  }
   if (compiled.place && compiled.place.key) {
     const before = next.places[compiled.place.key]
     next.places[compiled.place.key] = before ? { ...before, updatedAt: Date.now() }
@@ -28626,9 +28641,10 @@ function simpleRemember(memory, compiled, messageId) {
     }
   }
   for (const subject of compiled.subjects) {
-    const before = next.people[subject.key] || {}
+    const before = simpleMemoryFor(memory, subject.key, subject.profile) || {}
     const entry = { ...before, name: subject.displayName, ref: subject.profile ? String(subject.profile.ref || '') : '',
       updatedAt: Date.now(), messageId: String(messageId || '') }
+    if (subject.profile && subject.profile.libraryId) entry.libraryId = subject.profile.libraryId
     if (subject.outfit.length && subject.sources.outfit !== 'included in the saved look') {
       const steady = simpleSteadyOutfit(subject.outfit)
       if (steady.length) entry.outfit = steady
@@ -28637,7 +28653,8 @@ function simpleRemember(memory, compiled, messageId) {
     if ((subject.hair || []).length) entry.hair = subject.hair.slice()
     if (!subject.profile) {
       // The hairstyle is remembered on its own, so it can change.
-      if ((!(before.appearance || []).length || (subject.filledFeatures || []).length) && subject.identity.length) entry.appearance = subject.identity.filter(tag => !simpleIsHairstyle(tag))
+      const identity = subject.identityState || subject.identity
+      if ((!(before.appearance || []).length || (subject.filledFeatures || []).length) && identity.length) entry.appearance = identity.filter(tag => !simpleIsHairstyle(tag))
       // Anatomy added only to fit this picture's act is not remembered as theirs.
       const ownAnatomy = subject.anatomy.filter(tag => !(subject.addedAnatomy || []).includes(tag))
       if (!(before.anatomy || []).length && ownAnatomy.length) entry.anatomy = ownAnatomy
@@ -28645,13 +28662,8 @@ function simpleRemember(memory, compiled, messageId) {
       if (!simpleCount(before.count) || before.count === '1other') entry.count = subject.count
     }
     next.people[subject.key] = entry
-    // A sheet replaces the look remembered before it existed.
-    if (subject.profile) {
-      for (const name of [subject.raw && subject.raw.name, subject.displayName]) {
-        const old = 'npc:' + simpleKey(name || '')
-        if (old !== subject.key) delete next.people[old]
-      }
-    }
+    // Only the matching full name can have supplied pre-sheet memory.
+    if (subject.profile) delete next.people['npc:' + simpleKey(subject.displayName)]
   }
   return next
 }
@@ -28665,13 +28677,14 @@ async function simpleParse({ userId, settings, preset, messages, targetIndex, ta
   if (outfitOverrides) {
     for (const [ref, outfit] of Object.entries(outfitOverrides)) {
       const key = 'ref:' + ref
-      memory.people[key] = { ...(memory.people[key] || {}), outfit: simpleTags(outfit) }
+      const profile = allKnownProfiles(profiles).find(p => p.ref === ref)
+      if (profile) memory.people[key] = { ...simpleMemoryFor(memory, key, profile), name: profile.anchor, ref, outfit: simpleTags(outfit) }
     }
   }
   const card = simpleSceneCard(target.content)
   const anchorTags = tagsFrom(preset.sceneAnchor || '', 8)
   const parserInput = buildAnimaParserInput(messages, targetIndex, target, settings, {
-    setting: memory.setting.length ? memory.setting : anchorTags, lighting: [], outfits: [], clothingDigest: [], simTracker: null })
+    setting: card && card.location ? simpleTags(card.location, 4) : memory.setting.length ? memory.setting : anchorTags, lighting: [], outfits: [], clothingDigest: [], simTracker: null })
   let instruction = buildSimpleInstruction(profilesForPrompt, memory, card, {
     maxImages: settings.maxImages || 2, minImages: settings.minImages || 0, maxSubjects: settings.maxSubjects || 2,
     banned: preset.bannedTags || '', fantasy: !!profiles.fantasySetting,
@@ -28934,6 +28947,7 @@ async function runSimpleStoryScan({ userId, settings, preset, messages, targetIn
 function simpleSceneWardrobe(compiled) {
   const people = ((compiled && compiled.subjects) || []).filter(subject => subject.profile && subject.profile.ref)
   return {
+    ...(compiled.novelaiWardrobe ? { novelaiWardrobe: compiled.novelaiWardrobe } : {}),
     subjects: people.map(subject => ({ ref: subject.profile.ref, name: subject.profile.anchor || subject.displayName || '' })),
     wardrobeSnapshot: Object.fromEntries(people.map(subject => [subject.profile.ref, (subject.outfit || []).slice()])),
   }
@@ -29773,7 +29787,7 @@ function compileStoryImage(image, ctx) {
   // 1.42.0: the Story tab's "End of prompt" goes last, after everything else,
   // the way Eric had been adding it by hand.
   const end = String((ctx.preset && ctx.preset.promptEnd) || '').trim()
-  if (end && typeof compiled.prompt === 'string' && !compiled.prompt.includes(end)) {
+  if (!presetUsesNovelai(ctx.preset) && end && typeof compiled.prompt === 'string' && !compiled.prompt.includes(end)) {
     compiled.prompt = compiled.prompt.replace(/[\s,]+$/, '') + (compiled.prompt.includes('\n') ? '\n' : ', ') + end
     compiled.debug.notes.push('Added the End of prompt text at the very end.')
   }
@@ -29801,7 +29815,7 @@ function novelaiSpotWords(subject, total) {
   if (total < 2 || !subject.position) return ''
   const raw = subject.raw || {}
   const given = String(raw.position || '').trim().toLowerCase()
-  const across = /^(left|center-left|center|center-right|right)$/.test(given) ? given.replace('center-left', 'left').replace('center-right', 'right') : ''
+  const across = /^(left|center-left|center|center-right|right)$/.test(given) ? given : ''
   const depth = raw.back === true || given === 'background' ? 'back' : given === 'foreground' ? 'front' : ''
   if (!across && !depth) return ''
   return [across || 'center', depth].filter(Boolean).join(', ')
@@ -29825,9 +29839,18 @@ function compileNovelaiImage(image, ctx) {
   const { subjects } = compiled
   const notes = compiled.debug.notes
   const total = subjects.length
-  // Names mean nothing to NovelAI, and the scene sentence is in the main
-  // prompt, away from the Character lines. Name people by what they are.
-  const pipes = !(ctx.preset && ctx.preset.config && ctx.preset.config.novelaiBoxes === true)
+  const config = ctx.preset.config
+  const auto = typeof config.novelaiBoxes !== 'boolean' && /diffusion-5/.test(config.model || NOVELAI_DEFAULT_MODEL)
+  const boxes = config.novelaiBoxes === true || (auto && total > 1)
+  const solo = auto && total === 1
+  const wide = subjects.some(subject => /^center-(left|right)$/.test(subject.position))
+  const layout = subjects.map(subject => {
+    const spot = novelaiSpotWords(subject, total)
+    return { subject, spot, center: novelaiSpot(spot, wide) }
+  })
+  const placed = novelaiLayout(layout)
+  // Keep the character list in reading order, independent of parser order.
+  const ordered = placed ? layout.slice().sort((a, b) => a.center.y - b.center.y || a.center.x - b.center.x) : layout
   // "the man on the left" works against a feminine character: he is a femboy.
   const feminine = subject => subject.count === '1boy' && /\b(?:trap|otoko ?no ?ko|otokonoko|femboy|feminine (?:male|boy)|girly boy)\b/i.test(subject.identity.join(', '))
   // "man" becomes "femboy"; a phrase with no such word ("young adult
@@ -29840,7 +29863,7 @@ function compileNovelaiImage(image, ctx) {
   }
   const short = subject => {
     const word = String(subject.phrase || NOVELAI_COUNT_WORD[subject.count] || 'person').replace(/^(?:adult|mature|middle-aged|young adult)\s+/i, '')
-    return pipes && feminine(subject) ? femboyed(word) : word
+    return feminine(subject) ? femboyed(word) : word
   }
   const shorts = subjects.map(short)
   // Every way the story may name someone: full name, sheet name, label, and
@@ -29853,40 +29876,33 @@ function compileNovelaiImage(image, ctx) {
     firstNames[index].length >= 3 && firstNames.filter(name => name.toLowerCase() === firstNames[index].toLowerCase()).length === 1 ? firstNames[index] : '']
     .filter(Boolean)).sort((a, b) => b.length - a.length)
   const nameRe = form => new RegExp('\\b' + escapeRegExp(form) + '\\b', 'gi')
-  const hairOf = subject => (subject.identity.find(tag => SIMPLE_HAIR_COLOUR_RE.test(tag) && /\bhair\b/i.test(tag)) || '')
-    .replace(/\b(?:very long|long|short|medium|shoulder-length|messy|curly|wavy|straight|spiky)\b\s*/gi, '').trim()
-  // A sentence with the names taken out: "the woman", or for two alike,
-  // "the woman with black hair" / "the woman on the left".
-  const nameless = text => {
-    let value = String(text || '')
-    subjects.forEach((subject, index) => {
-      const twin = shorts.filter(word => word === shorts[index]).length > 1
-      const spot = novelaiSpotWords(subject, total)
-      const across = spot ? spot.split(',')[0].trim() : ''
-      const where = across ? ' ' + directGroupPositionPhrase(across) + (/\bback\b/.test(spot) ? ', further back' : '') : ''
-      const hair = hairOf(subject)
-      const call = 'the ' + shorts[index] + (twin ? (hair ? ' with ' + hair : where) : '')
-      for (const form of formsOf(subject, index)) value = value.replace(nameRe(form), call)
-    })
-    return upperFirst(value.replace(/\bthe the\b/gi, 'the').trim())
-  }
-  const summary = nameless(compiled.parts.summary)
-  // 1.31.0: the parser pictures the shot first and says it in a sentence
-  // (where the camera is, how people sit in the frame). It goes in the prompt
-  // in place of LS's own "From left to right" line, which forced a row of
-  // people even inside a truck cab seen from the side.
-  // 1.38.0: someone outside the picture (David on the landing, seeing it all)
-  // is "the viewer" in a POV shot and "someone" otherwise. His name in the
-  // sentence meant nothing to NovelAI.
-  const drawnForms = new Set(subjects.flatMap((subject, index) => formsOf(subject, index)).map(form => form.toLowerCase()))
-  const outsideNames = uniqueStrings([...allKnownProfiles(ctx.profiles).map(profile => profile.anchor),
+  // Use placement, never a copy of each person's appearance, in the base.
+  // Replace the longest names in a single pass so a replacement or a shorter
+  // alias cannot eat part of another name.
+  const calls = new Map()
+  subjects.forEach((subject, index) => {
+    const spot = layout[index].spot
+    const where = placed ? ' ' + directGroupPositionPhrase(spot.split(',')[0]) + (/\bback\b/.test(spot) ? ', further back' : /\bfront\b/.test(spot) ? ', in front' : '') : ''
+    for (const form of formsOf(subject, index)) calls.set(form.toLowerCase(), 'the ' + shorts[index] + where)
+  })
+  const pov = compiled.parts.framing.some(tag => /\bpov\b/i.test(tag))
+  const outside = [...allKnownProfiles(ctx.profiles).map(profile => profile.anchor),
     ...Object.values((ctx.memory && ctx.memory.people) || {}).map(person => person && person.name)]
-    .flatMap(name => { const full = String(name || '').trim(); const first = full.split(/\s+/)[0]; return [full, first.length >= 3 ? first : ''] })
-    .filter(name => name && !drawnForms.has(name.toLowerCase()) && !/^(?:the|a|an)$/i.test(name))).sort((a, b) => b.length - a.length)
-  const pov = (compiled.parts.framing || []).some(tag => /\bpov\b/i.test(tag))
-  const outsideless = text => outsideNames.reduce((value, name) =>
-    value.replace(new RegExp('\\b' + escapeRegExp(name) + "(?:'s|’s)?\\b", 'gi'), match => (pov ? 'the viewer' : 'someone') + (/s$/i.test(match) && /['’]/.test(match) ? "'s" : '')), String(text || ''))
-  const shot = pipes ? nameless(outsideless(image.shot)).replace(/[.\s]+$/, '') : ''
+  for (const name of outside.filter(Boolean)) {
+    const full = String(name).toLowerCase().trim()
+    const first = full.split(/\s+/)[0]
+    if (calls.has(full)) continue
+    if (!/^(?:the|a|an)$/.test(full)) calls.set(full, pov ? 'the viewer' : 'someone')
+    if (first.length >= 3 && !calls.has(first) && !firstNames.some(n => n.toLowerCase() === first) && first !== 'the') calls.set(first, pov ? 'the viewer' : 'someone')
+  }
+  const pattern = [...calls.keys()].filter(Boolean).sort((a, b) => b.length - a.length).map(escapeRegExp).join('|')
+  const names = pattern && new RegExp('(^|[^\\p{L}\\p{N}])(' + pattern + ')(?![\\p{L}\\p{N}])', 'giu')
+  const nameless = text => {
+    const value = String(text || '').trim().replace(/[.\s]+$/, '')
+    if (!names) return value
+    return upperFirst(value.replace(names, (_, lead, name) => lead + calls.get(name.toLowerCase())).replace(/\bthe the\b/gi, 'the'))
+  }
+  const summary = nameless(compiled.parts.summary || image.shot)
   // Inside a Character line another person is "another", as in booru tags:
   // "looking at Lauren Vance" → "looking at another".
   const unnamed = (tags, self) => tags.map(tag => {
@@ -29939,67 +29955,45 @@ function compileNovelaiImage(image, ctx) {
     }
   }
 
-  // 1.28.0: people are separated with "|" inside the one prompt, listed from
-  // left to right, with their places said only in the scene sentence. That is
-  // what a good four-person website picture turned out to be (its file showed
-  // one prompt, no character boxes, positions off): the "|" keeps one person's
-  // tags off the next, where "Character (left):" was read as plain words and
-  // a warrior's build and an elf's hair landed on their neighbours. Presets
-  // with "separate Character boxes" on keep the old Character lines.
-  const boxes = !!(ctx.preset && ctx.preset.config && ctx.preset.config.novelaiBoxes === true)
-  const lines = subjects.map((subject, index) => {
-    const spot = novelaiSpotWords(subject, total)
-    const phrase = !boxes && feminine(subject) ? femboyed(subject.phrase) : subject.phrase
-    const tags = uniqueStrings([boxes ? NOVELAI_COUNT_WORD[subject.count] || '' : subject.count, phrase, ...subject.identity, ...(subject.shownAnatomy || []),
-      ...unnamed([...subject.outfit, ...subject.pose, ...subject.expression], subject), ...tagsFor.get(subject)].filter(Boolean))
-    return { subject, index, spot, text: boxes ? `Character${spot ? ' (' + spot + ')' : ''}: ${tags.join(', ')}` : '| ' + tags.join(', ') }
-  })
-  const spotted = lines.filter(line => line.spot).length
-  if (!boxes && total >= 2 && spotted === total) {
-    const rank = line => {
-      const given = String(line.subject.raw && line.subject.raw.position || '').trim().toLowerCase().split(/[\s,]+/)[0]
-      return ({ left: 0, 'center-left': 1, center: 2, 'center-right': 3, right: 4 })[given] ?? 2
+  const count = /^(?:\d+(?:girls?|boys?|others?)|solo|no humans)$/i
+  const novelaiWardrobe = []
+  const lines = ordered.map(({ subject, spot }) => {
+    const phrase = feminine(subject) ? femboyed(subject.phrase) : subject.phrase
+    const clean = tags => tags.filter(tag => tag && !count.test(tag))
+    const row = {
+      label: boxes ? `Character${placed ? ' (' + spot + ')' : ''}: ` : solo ? '' : '| ',
+      identity: clean([!solo && NOVELAI_COUNT_WORD[subject.count], phrase, ...subject.identity, ...(subject.shownAnatomy || [])]),
+      outfit: clean(subject.outfit),
+      action: clean([...unnamed([...subject.pose, ...subject.expression], subject), ...tagsFor.get(subject)]),
     }
-    lines.sort((a, b) => rank(a) - rank(b) || a.index - b.index)
-  }
-  if (total >= 2) {
-    if (spotted === total) notes.push((boxes ? 'Spots: ' : 'Listed left to right: ') + lines.map(line => `${line.subject.displayName} ${line.spot}`).join('; ') + '.')
-    else notes.push((boxes ? 'Spots: NovelAI chooses where everyone goes' : 'Places: NovelAI chooses where everyone goes') + (spotted ? ' (the parser placed only some of them).' : ' (the parser did not place them).'))
-  }
-  // NovelAI reads "nsfw" for adult pictures; Anima's other rating words mean
-  // nothing to it.
-  const adult = ['nsfw', 'explicit'].includes(image.rating)
-  let header = String(compiled.parts.headerLine || '').split(',').map(part => part.trim())
-    .filter(part => part && !/^(?:safe|sensitive|general|questionable|explicit|nsfw)$/i.test(part))
-  if (adult) header.push('nsfw')
-  const main = [header.join(', '), [...compiled.parts.framing, ...compiled.setting].join(', '), summary ? summary + '.' : '']
-    .map(part => String(part || '').trim()).filter(Boolean)
-  // 1.43.0: the place as the camera sees it, as one sentence. A list of the
-  // room's things gave NovelAI no size or layout, and the Reverie's long
-  // cedar gym-bedroom came out as a cramped box; with the sentence the tub,
-  // bed, matting and rack all showed.
-  const roomLine = subjects.length ? nameless(outsideless(image.room || '')).replace(/[.\s]+$/, '') : ''
-  if (roomLine) { main.push(roomLine + '.'); notes.push('The room, as the camera sees it: ' + roomLine) }
-  // With "|" nothing else says where people are, so one plain sentence does:
-  // "From left to right: the femboy with honey brown hair, the man with dark
-  // hair, the elf femboy with silver-blonde hair." Hair tells them apart.
-  // 1.38.0: the short left-to-right line comes back whenever everyone has a
-  // side (it was what the good pictures had before 1.31.0). The parser's own
-  // camera sentence is used only when that line cannot be: one person, or
-  // people in front of and behind each other.
-  const leftToRight = !boxes && total >= 2 && spotted === total
-  if (shot && !leftToRight) { main.push(shot + '.'); notes.push('The shot, as the parser pictured it: ' + String(image.shot)) }
-  else if (leftToRight) {
-    if (shot) notes.push('Used the left-to-right line instead of the parser\'s shot sentence: ' + String(image.shot))
-    const named = lines.map(line => {
-      const hair = hairOf(line.subject)
-      return 'the ' + shorts[line.index] + (hair ? ' with ' + hair : '') + (/\bback\b/.test(line.spot) ? ' (further back)' : '')
-    })
-    main.push('From left to right: ' + named.join(', ') + '.')
-  }
-  const prompt = [...main, ...lines.map(line => line.text)].join('\n')
-  compiled.debug.notes.unshift(boxes ? 'Written for NovelAI: main prompt plus one Character line per person.'
-    : 'Written for NovelAI: one prompt, with “|” between people.')
-  return { ...compiled, prompt }
+    if (subject.profile && subject.sources.outfit !== 'included in the saved look') {
+      novelaiWardrobe.push({ ...row, ref: subject.profile.ref, name: subject.profile.anchor, libraryId: subject.profile.libraryId })
+    }
+    return novelaiCharacterLine(row)
+  })
+  const header = compiled.parts.headerLine.split(',').map(tag => tag.trim())
+    .filter(tag => tag && !count.test(tag) && !/^(?:safe|sensitive|general|questionable|explicit|nsfw)$/i.test(tag))
+  if (!total || subjects.every(s => s.count === '1other')) header.push('no humans')
+  if (['nsfw', 'explicit'].includes(image.rating)) header.push('nsfw')
+  const main = [
+    [...simpleCountLine(subjects), ...header].join(', '),
+    [...compiled.parts.framing, ...compiled.setting].join(', '),
+    summary && summary + '.',
+  ].filter(Boolean)
+  const room = total && image.cutaway !== 'detail' && nameless(image.room)
+  if (room && room !== summary) main.push(room + '.')
+  if (solo) main.push(...lines)
+  // In inline mode anything after the last pipe belongs to that person.
+  const end = String(ctx.preset.promptEnd || '').trim()
+  if (end && !main.join('\n').includes(end)) main.push(end)
+  const prompt = (solo ? main : [...main, ...lines]).join('\n')
+  notes.unshift(boxes ? 'NovelAI uses one Character box per person.' : solo || !total ? 'NovelAI uses one prompt.' : 'NovelAI uses inline | separators.')
+  if (total > 1) notes.push(placed ? 'In frame order: ' + ordered.map(row => row.subject.displayName + ' (' + row.spot + ')').join(', ')
+    : 'NovelAI chooses positions because the scene has missing, overlapping or repeated spots.')
+  return { ...compiled, prompt, novelaiWardrobe }
+}
+
+function novelaiCharacterLine(row) {
+  return row.label + uniqueStrings([...row.identity, ...row.outfit, ...row.action]).join(', ')
 }
 // END MOSS IMAGE PROMPTS

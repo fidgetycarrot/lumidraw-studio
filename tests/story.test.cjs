@@ -1,0 +1,335 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const path = require('node:path')
+
+// Load the actual Spindle entry point. Stubs cannot reach a network or a real chat.
+const db = {}
+const api = { Buffer, setTimeout, clearTimeout, spindle: {
+  onFrontendMessage() {}, log: { info() {}, warn() {}, error() {} },
+  storage: {
+    async getJson(key, options) { return structuredClone(db[key] ?? options.fallback) },
+    async setJson(key, value) { db[key] = structuredClone(value) },
+  },
+} }
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../backend.js'), 'utf8'), api)
+const sheet = (anchor, ref, appearance, defaultOutfit) => ({
+  anchor, ref, appearance, defaultOutfit, countTag: '1girl', subject: 'adult woman',
+})
+const west = sheet('Mira West', 'character', ['black hair', 'amber eyes'], ['green shirt', 'high-cut shorts'])
+const lee = sheet('Mira Lee', 'lee', ['white hair', 'blue eyes'], ['blue dress'])
+const profiles = { character: west, cast: [lee] }
+const right = { name: west.anchor, position: 'right', outfit: ['green shirt', 'black jeans'] }
+const left = { name: lee.anchor, position: 'left', count: '1girl', appearance: ['white hair'], outfit: ['blue dress'] }
+const pair = {
+  scene_summary: 'Mira West passes the book to Mira Lee.',
+  relations: [{ actor: west.anchor, action: 'hands book to', target: lee.anchor }],
+  subjects: [right, left], setting: ['train station', 'dusk'],
+}
+const config = { renderBackend: 'novelai', model: 'nai-diffusion-5-full' }
+const empty = () => ({ setting: [], people: {}, places: {}, things: {} })
+function draw(image = pair, options = {}) {
+  const preset = { ...options.preset, config: { ...config, ...options.config } }
+  const memory = options.memory || empty()
+  const parsed = api.parseSimpleImages(JSON.stringify({ images: [image] }), 1, 6, true)
+  assert.equal(parsed.images.length, 1, parsed.error)
+  const compiled = api.compileStoryImage(parsed.images[0], { profiles, ...options, preset, memory })
+  const payload = api.buildPayload({ ...compiled, seed: 12345, config: preset.config })
+  return structuredClone({ ...compiled, payload, params: payload.parameters, memory: api.simpleRemember(memory, compiled, 'msg') })
+}
+
+test('same first name does not transfer the saved sheet to a new full name', () => {
+  const { subjects } = draw(pair, { profiles: { character: west } })
+  assert.equal(subjects[1].profile, null)
+  assert.ok(subjects[1].identity.includes('white hair'))
+  assert.notEqual(subjects[0].key, subjects[1].key)
+  assert.equal(api.simpleProfileFor('Mira', profiles), null)
+  assert.equal(api.simpleProfileFor('Mira', { character: west }), west)
+})
+test('explicit clothing changes beat a default and survive an omitted outfit', () => {
+  const a = draw()
+  assert.deepEqual(a.subjects[0].outfit, right.outfit)
+  const b = draw({ subjects: [{ name: west.anchor }] }, { memory: a.memory })
+  assert.deepEqual(b.subjects[0].outfit, right.outfit)
+})
+test('the right wardrobe replaces only its own scene card entry', () => {
+  const card = api.simpleSceneCard('<scenecard><sc-char><name>Mira West</name><attire>green shirt</attire></sc-char>' +
+    '<sc-char><name>Mira Lee</name><attire>old dress</attire></sc-char></scenecard>\nMira Lee · Wardrobe:\nLayers: blue dress / boots')
+  const { subjects } = draw({ subjects: pair.subjects.map(({ name }) => ({ name })) }, { card })
+  assert.deepEqual(subjects.map(s => s.outfit), [['green shirt'], ['blue dress', 'boots']])
+})
+test('fresh card details win over old details for an underspecified garment', () => {
+  const card = api.simpleSceneCard('Mira West · Wardrobe:\nLayers: yellow shirt')
+  const result = draw({ subjects: [{ name: west.anchor, outfit: ['shirt'] }] }, { card, memory: draw().memory })
+  assert.deepEqual(result.subjects[0].outfit, ['yellow shirt'])
+})
+test('changing lead does not transfer hair and clothes through the character slot', () => {
+  const memory = draw({ subjects: [{ ...right, hair: ['ponytail'] }] }).memory
+  const changed = draw({ subjects: [{ name: lee.anchor }] }, { memory, profiles: { character: { ...lee, ref: 'character' } } })
+  assert.deepEqual(changed.subjects[0].outfit, lee.defaultOutfit)
+  assert.doesNotMatch(changed.prompt, /ponytail/)
+})
+test('a close-up crop does not change the next picture’s outfit', () => {
+  const detail = draw({ subjects: [right], cutaway: 'detail', scene_summary: 'Mira West touches her shirt sleeve.' })
+  assert.doesNotMatch(detail.prompt, /jeans/)
+  assert.deepEqual(detail.memory.people['ref:character'].outfit, right.outfit)
+})
+test('V5 separates identities and actions, in coordinate order, with counts only in the base', () => {
+  const { payload, params } = draw()
+  const p = params.v4_prompt
+  assert.match(payload.input, /^2girls\b/)
+  assert.doesNotMatch(payload.input, /hair|eyes|dress|shirt|jeans|Mira|Character|\|/)
+  assert.match(payload.input, /right.*passes.*left/i)
+  assert.equal(p.caption.base_caption, payload.input)
+  assert.equal(p.caption.char_captions.length, 2)
+  assert.equal(p.use_coords, true)
+  const [a, b] = p.caption.char_captions
+  assert.match(a.char_caption, /^girl, .*white hair.*blue dress.*target#hand book/)
+  assert.match(b.char_caption, /^girl, .*black hair.*black jeans.*source#hand book/)
+  assert.doesNotMatch(a.char_caption, /black|shirt|1girl/)
+  assert.doesNotMatch(b.char_caption, /white|dress|1girl/)
+  assert.deepEqual(params.characterPrompts.map(c => c.center.x), [0.3, 0.7])
+  assert.deepEqual(params.characterPrompts.map(c => c.prompt), [a.char_caption, b.char_caption])
+  assert.deepEqual(params.v4_negative_prompt.caption.char_captions.map(c => c.centers), [a.centers, b.centers])
+  assert.equal(params.seed, 12345)
+})
+test('partial or colliding positions do not force people onto one spot', () => {
+  for (const position of ['', 'right']) {
+    const result = draw({ ...pair, subjects: [right, { ...left, position }] }, { config: { novelaiBoxes: true } })
+    assert.equal(result.params.use_coords, false)
+    assert.doesNotMatch(result.prompt, /Character \(|from left to right/i)
+  }
+})
+test('inline option keeps end text in the shared prompt and counts out of character tags', () => {
+  const { payload } = draw(pair, { config: { novelaiBoxes: false }, preset: { promptEnd: 'watercolor' } })
+  const [base, a, b] = payload.input.split('|')
+  assert.match(base, /watercolor/)
+  assert.match(a, /^ girl, .*blue dress/)
+  assert.match(b, /^ girl, .*black jeans/)
+  assert.equal(payload.parameters.characterPrompts.length, 0)
+})
+test('location and visible room override previous setting, including when parser omits setting', () => {
+  const memory = { ...empty(), setting: ['sunny beach', 'palm tree'] }
+  const card = { location: 'train station', cast: [] }
+  const scene = draw({ subjects: [right], room: 'An iron arch spans the platform.' }, { card, memory })
+  assert.match(scene.prompt, /train station/)
+  assert.doesNotMatch(scene.prompt, /beach|palm/)
+  assert.doesNotMatch(scene.memory.setting.join(), /beach|palm/)
+})
+test('a building is not every room in it, and props do not travel to the next shot', () => {
+  const memory = { ...empty(), places: { manor: { name: 'Manor', looks: ['red facade'] } }, setting: ['sunny beach'] }
+  const a = draw({ subjects: [right], place: { name: 'Manor kitchen', looks: ['tile walls'] },
+    things: [{ name: 'key', looks: ['brass key'] }] }, { memory })
+  assert.match(a.prompt, /tile walls/)
+  assert.match(a.prompt, /brass key/)
+  assert.doesNotMatch(a.prompt, /facade|beach/)
+  const b = draw({ subjects: [left] }, { memory: a.memory })
+  assert.doesNotMatch(b.prompt, /brass key|beach/)
+  assert.match(b.prompt, /tile walls|kitchen/)
+})
+test('old place furniture stays outside a new camera view', () => {
+  const memory = { ...empty(), places: { library: { name: 'Library', looks: ['large desk', 'oak walls', 'green couch'] } } }
+  const a = draw({ subjects: [left], setting: ['library'], place: { name: 'Library' }, room: 'Bookshelves reach the ceiling.' }, { memory })
+  assert.match(a.prompt, /Bookshelves/)
+  assert.doesNotMatch(a.prompt, /desk|couch/)
+})
+
+test('separate boxes remain bound on a redraw, including after sorting, weights and repeated corrections', () => {
+  const result = draw(pair, { profiles: { ...profiles, character: { ...west, appearance: ['(black hair:1.2)'] } } })
+  const source = api.simpleSceneWardrobe(result)
+  const first = api.applyImageOutfitCorrections(result.payload.prompt, source, profiles, { character: ['red coat'] })
+  const second = api.applyImageOutfitCorrections(first.prompt, first.scene, profiles, { character: ['purple jacket'] })
+  const payload = api.buildPayload({ prompt: second.prompt, config: { ...config, novelaiBoxes: false } })
+  const [a, b] = payload.parameters.characterPrompts
+  assert.match(a.prompt, /blue dress/)
+  assert.doesNotMatch(a.prompt, /jacket/)
+  assert.match(b.prompt, /1.2::black hair::.*purple jacket.*source#hand book/)
+  assert.doesNotMatch(b.prompt, /jeans|red coat|dress/)
+  assert.deepEqual(second.scene.wardrobeSnapshot.character, ['purple jacket'])
+  assert.deepEqual(source.wardrobeSnapshot.character, right.outfit)
+  assert.throws(() => api.applyImageOutfitCorrections(first.prompt.replace('red coat', 'silk gown'), first.scene, profiles,
+    { character: ['red shoes'] }), /changed or is ambiguous/)
+})
+test('negative preset is stable across repeat redraws', () => {
+  let { payload } = draw(pair, { preset: { negativePrompt: 'motion blur' } })
+  const expected = payload.negative_prompt
+  assert.match(expected, /motion blur/)
+  for (let i = 0; i < 3; i++) {
+    payload = api.buildPayload({ prompt: payload.prompt, negativePrompt: payload.negative_prompt, config })
+    assert.equal(payload.negative_prompt, expected)
+  }
+})
+test('four distinct positions stay distinct even when the parser returns them backwards', () => {
+  const subjects = ['right', 'center-right', 'center-left', 'left'].map((position, i) => ({
+    position, name: 'Guest ' + i, count: '1boy', outfit: ['coat ' + i],
+  }))
+  const { params, payload } = draw({ subjects })
+  assert.match(payload.input, /^4boys/)
+  assert.equal(params.use_coords, true)
+  assert.equal(new Set(params.characterPrompts.map(c => c.center.x)).size, 4)
+  params.characterPrompts.forEach((c, index) => assert.match(c.prompt, new RegExp('coat ' + (3 - index))))
+})
+test('saved character repeated under an alias cannot overwrite its own wardrobe', () => {
+  const result = draw({ subjects: [right, { name: 'character', outfit: ['blue dress'] }] })
+  assert.equal(result.subjects.length, 1)
+  assert.deepEqual(result.memory.people['ref:character'].outfit, right.outfit)
+})
+test('same-name replacement sheets with different library IDs do not inherit outfits', () => {
+  const memory = draw({ subjects: [right] }, { profiles: { character: { ...west, libraryId: 'old' } } }).memory
+  const changed = draw({ subjects: [{ name: west.anchor }] }, { memory, profiles: { character: { ...west, libraryId: 'new' } } })
+  assert.deepEqual(changed.subjects[0].outfit, west.defaultOutfit)
+})
+test('current clothing wins over a conflicting appearance tag without removing a separate layer', () => {
+  const character = { ...west, appearance: ['black hair', 'red shirt', 'brown coat'] }
+  const { prompt } = draw({ subjects: [right] }, { profiles: { character } })
+  assert.doesNotMatch(prompt, /red shirt/)
+  assert.match(prompt, /brown coat.*green shirt/)
+})
+test('non-Latin names stay distinct through memory and caption binding', () => {
+  const { memory, payload } = draw({ subjects: [{ ...left, name: '明' }, { ...right, name: '美咲', count: '1girl' }],
+    scene_summary: '明 waves to 美咲.' }, { profiles: {} })
+  assert.deepEqual(Object.keys(memory.people), ['npc:明', 'npc:美咲'])
+  assert.doesNotMatch(payload.input, /明|美咲/)
+})
+test('a first appearance in a detail shot keeps identity for the next scene', () => {
+  const npc = { ...left, name: 'Tessa', appearance: ['silver hair', 'blue eyes', 'long hair'] }
+  const detail = draw({ subjects: [npc], cutaway: 'detail', scene_summary: 'Tessa holds a book.' })
+  assert.doesNotMatch(detail.prompt, /silver hair/)
+  const normal = draw({ subjects: [{ name: npc.name }] }, { memory: detail.memory })
+  assert.match(normal.prompt, /silver hair/)
+  assert.match(normal.prompt, /blue dress/)
+})
+test('solo, scenery, explicit boxes and older V4.5 behavior', () => {
+  const solo = draw({ subjects: [right] })
+  assert.equal(solo.params.characterPrompts.length, 0)
+  assert.doesNotMatch(solo.prompt, /\||Character/)
+  assert.match(solo.prompt, /^1girl\b/)
+  const boxed = draw({ subjects: [right] }, { config: { novelaiBoxes: true } })
+  assert.equal(boxed.params.characterPrompts.length, 1)
+  assert.equal(boxed.params.use_coords, false)
+  const scenery = draw({ subjects: [], scene_summary: 'Rain falls on the empty platform.', setting: ['train station'] })
+  assert.match(scenery.prompt, /no humans/)
+  assert.equal(scenery.params.characterPrompts.length, 0)
+  assert.match(draw(pair, { config: { model: 'nai-diffusion-4-5-full' } }).prompt, /\| girl/)
+})
+test('medium effort keeps its fixed sampler, steps and negative preset', () => {
+  const { params } = draw(pair, { config: { model: 'nai-diffusion-5-full-medium', steps: 28, sampler: 'Euler' },
+    preset: { negativePrompt: 'custom negative' } })
+  assert.equal(params.steps, 14)
+  assert.equal(params.sampler, 'k_euler_ancestral')
+  assert.doesNotMatch(params.negative_prompt, /custom negative/)
+})
+test('default story parser requests a visible room only for NovelAI and respects a new scene card', () => {
+  const memory = { ...empty(), setting: ['beach'] }
+  const instruction = api.buildSimpleInstruction(profiles, memory, { location: 'railway', cast: [] }, { novelai: true })
+  assert.match(instruction, /NovelAI/)
+  assert.match(instruction, /"room":/)
+  assert.doesNotMatch(instruction, /Anima|beach|outside scene_summary/)
+  assert.doesNotMatch(api.buildSimpleInstruction(profiles, memory, null, {}), /"room":/)
+})
+test('selective reset and sheet edits do not clear unrelated people or chats', async () => {
+  const a = draw().memory
+  a.places.station = { name: 'Station', looks: ['steel roof'] }
+  await api.writeSimpleCast('chatA', a)
+  await api.writeSimpleCast('chatB', { ...empty(), people: { 'ref:character': { name: 'Other', ref: 'character', outfit: ['hat'] } } })
+  await api.clearSimpleCast('chatA', 'ref:lee', 'people')
+  let chat = await api.readSimpleCast('chatA')
+  assert.equal(chat.people['ref:lee'], undefined)
+  assert.ok(chat.setting.length && chat.places.station)
+  await api.clearSimpleCast('chatA', 'station', 'places')
+  chat = await api.readSimpleCast('chatA')
+  assert.equal(chat.setting.length, 0)
+  assert.equal(chat.places.station, undefined)
+  assert.ok(chat.people['ref:character'].outfit.length)
+  await api.syncSimpleCastOnSheetSave(west, 'west-id')
+  assert.equal((await api.readSimpleCast('chatA')).people['ref:character'].outfit, undefined)
+  assert.equal((await api.readSimpleCast('chatB')).people['ref:character'].outfit[0], 'hat')
+  await assert.rejects(api.clearSimpleCast('chatB', '', 'people'), /Choose a memory/)
+  assert.ok((await api.readSimpleCast('chatB')).people['ref:character'])
+})
+test('actual NovelAI transport sends only the intended request and accepts the final stream event', async () => {
+  const { payload } = draw()
+  let sent
+  api.spindle.enclave = { get: () => 'stub', put() {}, delete() {} }
+  api.spindle.cors = (url, options) => {
+    assert.equal(url, 'https://image.novelai.net/ai/generate-image-stream')
+    sent = JSON.parse(options.body)
+    return { status: 200, body: 'data: {"event_type":"final","image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}\n' }
+  }
+  const response = await api.generateNovelaiImages({}, payload, null, { userId: 'fixture' })
+  assert.equal(response.mime, 'image/png')
+  assert.deepEqual(Object.keys(sent).sort(), ['action', 'input', 'model', 'parameters'])
+  assert.equal(sent.model, config.model)
+  assert.equal(sent.parameters.v4_prompt.caption.char_captions.length, 2)
+  assert.equal(sent.parameters.n_samples, 1)
+  assert.equal(sent.parameters.seed, 12345)
+})
+
+test('two pictures from one scan carry the right wardrobe through generation, history and storage', async t => {
+  const chatId = 'station-story'
+  const target = { id: 'msg', content: 'Mira West passes the book to Mira Lee. Then Mira West walks to the train.' }
+  const preset = api.storyPresetFor({ name: 'V5', config, storyQualityTags: 'painting (medium)' }, {})
+  const settings = { mode: 'direct', maxImages: 2, maxSubjects: 2 }
+  t.mock.method(api, 'getStoryProfiles', async () => profiles)
+  t.mock.method(api, 'quietLLM', async (instruction, input) => {
+    assert.match(instruction, /NovelAI/)
+    assert.match(input, /Mira West passes the book/)
+    return JSON.stringify({ images: [
+      { ...pair, anchor: 'Mira West passes the book to Mira Lee' },
+      { scene_summary: 'Mira West walks to the train.', anchor: 'Then Mira West walks to the train', subjects: [{ name: west.anchor }] },
+    ] })
+  })
+  t.mock.method(api, 'placeGeneratedStoryImage', async () => {})
+  api.spindle.images = { upload: async () => ({ id: 'mock', url: '/mock.png' }) }
+  api.spindle.enclave = { get: () => 'stub', put() {}, delete() {} }
+  const requests = []
+  api.spindle.cors = (_, options) => {
+    requests.push(JSON.parse(options.body))
+    return { status: 200, body: 'data: {"event_type":"final","image":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}\n' }
+  }
+  const result = await api.runSimpleStoryScan({ userId: 'fixture', settings, preset, messages: [target], targetIndex: 0, target, chatId })
+  assert.equal(result.processed, 2)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].parameters.characterPrompts.length, 2)
+  assert.match(requests[1].input, /train station.*black jeans/s)
+  assert.doesNotMatch(requests[1].input, /blue dress|white hair/)
+  const [solo, group] = await api.getHistory()
+  assert.equal(group.scene.novelaiWardrobe[0].name, 'Mira Lee')
+  assert.match(solo.prompt, /black jeans/)
+  assert.deepEqual(structuredClone((await api.readSimpleCast(chatId)).people['ref:character'].outfit), right.outfit)
+})
+test('shared compiler still builds non-NovelAI story prompts', () => {
+  const image = api.parseSimpleImages(JSON.stringify({ images: [pair] })).images[0]
+  for (const promptStyle of ['anima', 'moss']) {
+    const preset = { promptStyle, config: { renderBackend: 'drawthings' }, promptEnd: 'shared end' }
+    const result = api.compileStoryImage(image, { preset, profiles, memory: empty() })
+    assert.match(result.prompt, /black jeans/)
+    assert.match(result.prompt, /blue dress/)
+    assert.match(result.prompt, /shared end$/)
+    assert.doesNotMatch(result.prompt, /Character \(|target#/)
+  }
+})
+test('scene tags cannot repeat a person’s outfit, appearance or headcount', () => {
+  const { payload, memory } = draw({ ...pair, setting: ['train station', 'green shirt', 'black hair', '1girl'] })
+  assert.doesNotMatch(payload.input, /green shirt|black hair|1girl/)
+  assert.deepEqual(memory.setting, ['train station'])
+})
+test('old inline text remains usable and an explicit inline preference round-trips', () => {
+  const prompt = '2girls, train station\n| girl, blue dress\n| girl, green shirt'
+  const payload = api.buildPayload({ prompt, config: { ...config, novelaiBoxes: true } })
+  assert.equal(payload.input, '2girls, train station | girl, blue dress | girl, green shirt')
+  assert.equal(payload.parameters.characterPrompts.length, 0)
+  const saved = JSON.parse(JSON.stringify({ ...config, novelaiBoxes: false }))
+  assert.match(draw(pair, { config: saved }).prompt, /\| girl/)
+})
+test('Spindle entry points, version and starter style match', () => {
+  const manifest = require('../spindle.json')
+  const frontend = fs.readFileSync(path.join(__dirname, '..', manifest.entry_frontend), 'utf8')
+  assert.equal(manifest.version, require('../package.json').version)
+  assert.equal(manifest.entry_backend, 'backend.js')
+  assert.ok(frontend.includes("EXTENSION_VERSION = '" + manifest.version + "'"))
+  const style = vm.runInNewContext('NOVELAI_DEFAULT_STYLE', api)
+  assert.ok(frontend.includes("NOVELAI_DEFAULT_STYLE_UI = '" + style + "'"))
+  assert.doesNotMatch(style, /backlighting|depth of field/)
+})

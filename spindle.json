@@ -1,11 +1,11 @@
 {
-  "version": "1.47.2",
+  "version": "1.48.0",
   "name": "Lumi Studio",
   "identifier": "lumidraw_studio",
   "author": "fidgetycarrot",
   "github": "https://github.com/fidgetycarrot/lumidraw-studio",
   "homepage": "https://github.com/fidgetycarrot/lumidraw-studio",
-  "description": "Story illustration studio with Draw Things, SwarmUI and NanoGPT renderers, character libraries, and visual continuity.",
+  "description": "Illustrate stories with NovelAI, Draw Things, SwarmUI or NanoGPT using character sheets and per-chat visual memory.",
   "permissions": [
     "images",
     "image_gen",
