@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.48.6'
+  const EXTENSION_VERSION = '1.49.0'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -513,7 +513,7 @@ function realSetup(ctx) {
         const profile = entry.profile || {}
         const fields = [['.ld-persona-ed-count', profile.countTag], ['.ld-persona-ed-subject', profile.subject], ['.ld-persona-ed-identity', profile.identityTags],
           ['.ld-persona-ed-tags', profile.appearanceTags], ['.ld-persona-ed-outfit', profile.defaultOutfitTags], ['.ld-persona-ed-anatomy', profile.anatomyTags],
-          ['.ld-persona-ed-moss', profile.mossDescription], ['.ld-persona-ed-attitude', profile.attitude]]
+          ['.ld-persona-ed-nai-negative', profile.novelaiNegative], ['.ld-persona-ed-moss', profile.mossDescription], ['.ld-persona-ed-attitude', profile.attitude]]
         for (const [selector, value] of fields) { const node = $(selector); if (node) node.value = value || '' }
         setStatus('.ld-persona-ed-status', `Updated from LumiCast and saved: “${entry.name || 'this character'}”.`, 'good')
       }
@@ -1586,6 +1586,7 @@ the diner = diner, booth seating, formica table, neon sign | aliases: the diner,
               <div style="margin-top:7px"><span class="ld-label">Name in prompts (optional)</span><input class="ld-persona-ed-promptname" placeholder="Price" /><div class="ld-hint">Only needed when the name means something to the image model — "Fanny" is booru slang, "Rose" draws roses. A surname does not help; use a name without the word at all.</div></div>
             <div><span class="ld-label">Stable subject phrase</span><input class="ld-persona-ed-subject" placeholder="adult man" /></div>
             <div><span class="ld-label">Always include (Direct mode)</span><input class="ld-persona-ed-identity" placeholder="futanari" /><div class="ld-hint">Non-negotiable identity tags. Direct mode restores these if the parser drops them. Stable futanari in Permanent appearance is also locked automatically.</div></div>
+            <div><span class="ld-label">NovelAI exclusions (optional)</span><input class="ld-persona-ed-nai-negative" maxlength="500" placeholder="e.g. glasses, beard" /></div>
             <div><span class="ld-label">Permanent appearance tags</span><textarea class="ld-persona-ed-tags" style="min-height:58px"></textarea></div>
             <div><span class="ld-label">Description for MOSS (plain English)</span><textarea class="ld-persona-ed-moss" style="min-height:74px" placeholder="a slender, petite young man with a delicately feminine face: porcelain-pale skin, jet-black hair in an asymmetrical bob, amber eyes with long dark lashes…"></textarea><div class="ld-hint">Face and body only, each trait once. Clothes, pose and expression still come from the story. MOSS presets use this word for word instead of the tags above; Anima ignores it. Leave empty to build it from the tags.</div></div>
             <div><span class="ld-label">Attitude (how they come across)</span><input class="ld-persona-ed-attitude" placeholder="teasing, confident, sultry, likes being looked at" /><div class="ld-hint">A few plain words. A light guide for how they stand and what their face does when the story leaves it open. Never pasted into the prompt.</div></div>
@@ -1625,7 +1626,7 @@ gym = tank top, shorts | aliases: the gym"></textarea></div>
               <option value="boxes">Always use Character boxes</option>
               <option value="inline">One prompt with | separators</option>
             </select>
-            <div class="ld-hint">On V5, Automatic gives each person in a group a separate box for their appearance and clothes. Solo scenes use one prompt. V4.5 keeps inline separators.</div></div><div class="ld-status ld-ed-nano-status"></div>
+            <div class="ld-hint">On V5, Automatic gives each person in a group a separate box for their appearance and clothes. Solo scenes use one prompt unless the character has individual exclusions. V4.5 keeps inline separators.</div></div><div class="ld-status ld-ed-nano-status"></div>
             <div class="ld-row" style="margin-top:7px">
               <div><span class="ld-label">Sampler</span><select class="ld-ed-sampler"><option value="">— choose sampler —</option></select></div>
               <div class="ld-ed-scheduler-field" style="display:none"><span class="ld-label">Scheduler</span><select class="ld-ed-scheduler" title="Blank uses SwarmUI's default."></select></div>
@@ -3035,7 +3036,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
 
       const sheetRail = rail([
         ['moss', 'MOSS & Outfit'],
-        ['anima', 'Anima Tags'],
+        ['anima', 'NovelAI & Anima Tags'],
         ['advanced', 'Forms, Props & LumiCast'],
       ], 'lumidraw.sheetSection.v1', 'moss')
       sheetRail.style.marginTop = '12px'
@@ -3057,11 +3058,13 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       tabMoss.appendChild(looksDrawer.el)
 
       const tabAnima = section('anima')
-      addHelp(tabAnima, 'Used when an Anima tag preset is active, or as a fallback if Description for MOSS is left blank.')
-      tabAnima.appendChild(field('Permanent appearance tags (Anima)', tagsInput,
+      addHelp(tabAnima, 'These tags describe this person in NovelAI and Anima. MOSS uses them when its description is empty.')
+      tabAnima.appendChild(field('Permanent appearance tags', tagsInput,
         'Booru/Anima tags for hair, eyes, body, and permanent features.'))
       tabAnima.appendChild(field('Always include (identity tags)', identityInput,
         'Non-negotiable tags restored if the parser drops them.'))
+      tabAnima.appendChild(field('NovelAI exclusions (optional)', sharedEditor.querySelector('.ld-persona-ed-nai-negative'),
+        'List unwanted features for just this person, separated by commas. Works with Character boxes or V5 Automatic. Inline prompts and Medium effort skip these tags.'))
       tabAnima.appendChild(field('Name in prompts (optional)', promptNameInput,
         'Only needed if the character’s name is also a common object or booru tag (like "Rose").'))
 
@@ -5178,6 +5181,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       subject: $('.ld-persona-ed-subject').value.trim(),
       identityTags: $('.ld-persona-ed-identity') ? $('.ld-persona-ed-identity').value.trim() : '',
       appearanceTags: $('.ld-persona-ed-tags').value.trim(),
+      novelaiNegative: $('.ld-persona-ed-nai-negative').value.trim(),
       defaultOutfitTags: $('.ld-persona-ed-outfit').value.trim(),
       defaultAppearanceState: $('.ld-persona-ed-default-state').value.trim(),
       appearanceStates: $('.ld-persona-ed-states').value.trim(),
@@ -5201,6 +5205,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     $('.ld-persona-ed-subject').value = value.subject || ''
     if ($('.ld-persona-ed-identity')) $('.ld-persona-ed-identity').value = value.identityTags || ''
     $('.ld-persona-ed-tags').value = value.appearanceTags || ''
+    $('.ld-persona-ed-nai-negative').value = value.novelaiNegative || ''
     $('.ld-persona-ed-outfit').value = value.defaultOutfitTags || ''
     $('.ld-persona-ed-default-state').value = value.defaultAppearanceState || value.defaultForm || ''
     $('.ld-persona-ed-states').value = appearanceStatesToText(value.appearanceStates || value.forms)

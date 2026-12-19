@@ -673,3 +673,141 @@ test('swapping a story-created sheet keeps both sheets and the original shared c
   assert.equal(store['characters.json'].length, 3)
   assert.ok((await wardrobe({ chatId: 'two' })).rows.some(row => row.id === 'lee'))
 })
+
+test('NovelAI binds IDs from the offered cast before restoring withheld people and sorting boxes', () => {
+  const extra = sheet('Nora', 'nora', ['purple hair'], [])
+  const offered = { character: west, cast: [lee] }
+  const full = { character: west, cast: [extra, lee] }
+  const instruction = api.buildSimpleInstruction(offered, empty(), null, { novelai: true })
+  assert.match(instruction, /\[C1\] Mira West/)
+  assert.match(instruction, /\[C2\] Mira Lee/)
+  assert.match(instruction, /"cast_id"/)
+  const scene = { ...pair, subjects: [{ ...right, name: 'Mira', cast_id: 'C1' }, { ...left, name: 'Mira', cast_id: 'C2' }],
+    relations: [{ actor: 'C2', action: 'hands book to', target: 'C1' }] }
+  const parsed = api.parseSimpleImages(JSON.stringify({ images: [scene] }), 1, 5, true, offered)
+  const result = api.compileStoryImage(parsed.images[0], { profiles: full, memory: empty(), preset: { config } })
+  const payload = api.buildPayload({ ...result, config })
+  const [a, b] = payload.parameters.characterPrompts
+  assert.match(a.prompt, /white hair.*blue dress.*source#hand book/)
+  assert.match(b.prompt, /black hair.*green shirt.*target#hand book/)
+  assert.doesNotMatch(result.prompt, /\bC[12]\b|Mira|purple hair/)
+  assert.deepEqual(Array.from(result.novelaiWardrobe, row => row.ref), ['lee', 'character'])
+})
+
+test('a duplicate ID never duplicates a saved person, and conflicting names do not exchange bodies', () => {
+  const wrong = draw({ subjects: [{ ...right, cast_id: 'C2' }, { ...left, cast_id: 'C1' }] })
+  assert.match(wrong.params.characterPrompts[0].prompt, /white hair.*blue dress/)
+  assert.match(wrong.params.characterPrompts[1].prompt, /black hair.*green shirt/)
+  const twice = draw({ subjects: [{ ...right, cast_id: 'C1' }, { ...right, cast_id: 'C1', position: 'left' }] })
+  assert.equal(twice.subjects.length, 1)
+  assert.doesNotMatch(twice.prompt, /\bC1\b/)
+})
+
+test('one raised knee or foot reveals clothes only for its owner, including on outfit correction', () => {
+  const observer = { name: 'Jules', position: 'center', count: '1boy', appearance: ['scar on leg'], outfit: ['white shirt', 'tan shorts'] }
+  const subjects = [{ ...right, outfit: ['green shirt', 'black jeans', 'yellow boots'] }, observer, left]
+  const scene = { subjects, camera: { shot: 'upper body', view: 'eye level' }, scene_summary: 'Mira West raises her hand while Jules speaks.' }
+  const baseline = draw(scene)
+  const raised = draw({ ...scene, scene_summary: scene.scene_summary.replace('hand', 'knee') })
+  assert.deepEqual(raised.params.characterPrompts.slice(0, 2), baseline.params.characterPrompts.slice(0, 2))
+  assert.match(raised.params.characterPrompts[2].prompt, /black jeans/)
+  assert.doesNotMatch(raised.prompt, /boots|scar|shorts|full body/)
+  assert.match(raised.payload.input, /upper body, eye level/)
+  const corrected = api.applyImageOutfitCorrections(raised.prompt, api.simpleSceneWardrobe(raised), profiles,
+    { character: ['pink shirt', 'blue jeans', 'red shoes'] })
+  assert.match(corrected.prompt, /blue jeans/)
+  assert.doesNotMatch(corrected.prompt, /shoes/)
+  assert.deepEqual(raised.memory.people['ref:character'].outfit, subjects[0].outfit)
+  const foot = draw({ ...scene, subjects: [{ ...subjects[0], visible_lower: 'foot' }, ...subjects.slice(1)] })
+  assert.match(foot.params.characterPrompts[2].prompt, /black jeans.*yellow boots/)
+  assert.doesNotMatch(foot.prompt, /scar|shorts|full body/)
+  assert.doesNotMatch(draw({ ...scene, scene_summary: 'Mira West stands three feet from Jules.' }).prompt, /jeans|boots|shorts|full body/)
+  assert.doesNotMatch(draw({ ...scene, camera: { shot: 'portrait' }, subjects: [{ ...subjects[0], visible_lower: 'foot' }] }).prompt, /boots|jeans/)
+})
+
+test('camera, room and portable props have distinct destinations and do not leak into the next scene', () => {
+  const scene = { ...pair, subjects: [{ ...right, cast_id: 'C1' }, { ...left, cast_id: 'C2' }],
+    camera: { shot: 'upper body', view: 'front view' }, framing: ['wide shot', 'from behind'],
+    room: 'Oak cabinets run above a long counter.', background: ['oak cabinets', 'tiled wall'],
+    setting: ['kitchen', 'daylight', 'brass key'], things: [{ name: 'Key', owner: 'C2', looks: ['brass key', 'green ribbon'] }] }
+  const out = draw(scene)
+  assert.match(out.payload.input, /upper body, front view.*kitchen.*tiled wall.*Oak cabinets/i)
+  assert.equal(out.payload.input.match(/oak cabinets/ig).length, 1)
+  assert.doesNotMatch(out.payload.input, /wide shot|behind|brass key|ribbon/)
+  assert.match(out.params.characterPrompts[0].prompt, /brass key, green ribbon/)
+  assert.doesNotMatch(out.params.characterPrompts[1].prompt, /key|ribbon/)
+  const next = draw({ subjects: [right], camera: { shot: 'portrait', view: 'two people at a desk' } }, { memory: out.memory })
+  assert.doesNotMatch(next.prompt, /key|ribbon|tiled wall|desk/)
+  assert.match(next.prompt, /portrait/)
+})
+
+test('compact captions protect locks, weights, sheet data, artist mix and shared ending', () => {
+  const character = { ...west, identityTags: 'freckles', appearance: ['brown hair', 'streaked hair',
+    'chestnut hair with caramel highlights', 'brown eyes', 'warm hazel eyes', '1.2::eyebrows::', 'brown hair ribbon',
+    'curvy', 'hourglass figure with small waist', 'narrow waist'] }
+  const saved = structuredClone(character)
+  const preset = { qualityTags: '0.6::artist:one::, artist:two', promptEnd: 'Crisp lines and painted shadows.' }
+  const result = draw(pair, { profiles: { ...profiles, character }, preset })
+  const caption = result.params.characterPrompts[1].prompt
+  assert.match(caption, /freckles.*chestnut hair with caramel highlights.*warm hazel eyes.*1\.2::eyebrows::.*brown hair ribbon/)
+  assert.doesNotMatch(caption, /brown hair,|streaked hair|brown eyes|curvy|narrow waist/)
+  assert.deepEqual(character, saved)
+  for (const text of [preset.qualityTags, preset.promptEnd]) assert.equal(result.payload.input.split(text).length, 2)
+  assert.ok(result.payload.input.endsWith(preset.promptEnd))
+})
+
+test('sheet exclusions follow sorted boxes in positive and negative coordinates, even on redraw', () => {
+  const character = { ...west, novelaiNegative: 'glasses, (braid:1.2)' }
+  const cast = [{ ...lee, novelaiNegative: 'green coat' }]
+  const options = { profiles: { character, cast }, preset: { negativePrompt: 'blur' } }
+  const result = draw(pair, options)
+  const verify = request => {
+    const p = request.parameters
+    assert.doesNotMatch(request.input + p.negative_prompt, /green coat|glasses|Character negative/)
+    assert.deepEqual(Array.from(p.characterPrompts, c => c.uc), ['green coat', 'glasses, 1.2::braid::'])
+    for (const [index, row] of p.characterPrompts.entries()) {
+      assert.equal(p.v4_negative_prompt.caption.char_captions[index].char_caption, row.uc)
+      assert.equal(p.v4_negative_prompt.caption.char_captions[index].centers[0].x, row.center.x)
+      assert.doesNotMatch(row.prompt, /green coat|glasses/)
+    }
+  }
+  verify(result.payload)
+  const edit = api.applyImageOutfitCorrections(result.payload.prompt, api.simpleSceneWardrobe(result), options.profiles,
+    { character: ['yellow shirt'] })
+  verify(api.buildPayload({ prompt: edit.prompt, config }))
+  assert.equal(draw({ subjects: [right] }, options).params.characterPrompts[0].uc, 'glasses, 1.2::braid::')
+  for (const cfg of [{ novelaiBoxes: false }, { model: 'nai-diffusion-5-full-medium' }]) {
+    const limited = draw(pair, { ...options, config: cfg })
+    assert.doesNotMatch(limited.prompt + limited.params.negative_prompt, /green coat|glasses|Character negative/)
+    assert.ok(limited.params.characterPrompts.every(c => !c.uc))
+  }
+})
+
+test('scenery preserves NovelAI artist weights and the shared prompt ending', () => {
+  const preset = { qualityTags: '0.6::artist:one::, artist:two, defined nose', promptEnd: 'Fine lines.' }
+  const result = draw({ subjects: [], scene_summary: 'A platform stands empty.', setting: ['train station'],
+    camera: { shot: 'wide shot', view: 'from above' } }, { preset })
+  assert.match(result.payload.input, /0\.6::artist:one::, artist:two.*wide shot, from above.*Fine lines\.$/s)
+  assert.doesNotMatch(result.payload.input, /defined nose/)
+  const instruction = api.buildSimpleInstruction(profiles, empty(), null, { novelai: true, scenery: true })
+  assert.match(instruction, /"camera":/)
+  assert.doesNotMatch(instruction, /"framing":/)
+})
+
+test('a new full name with a copied ID cannot inherit an existing sheet or its negatives', () => {
+  const result = draw({ subjects: [{ name: 'Mira Park', cast_id: 'C1', count: '1girl', appearance: ['orange hair'] }] },
+    { profiles: { character: { ...west, novelaiNegative: 'headband' } } })
+  assert.match(result.prompt, /orange hair/)
+  assert.doesNotMatch(result.prompt, /black hair|headband|amber eyes|C1/)
+})
+
+test('saved sheet exclusions survive normalization and are never sent as parser instructions', async () => {
+  const { wardrobe, store, send, runtime } = castFixture()
+  const sheet = store['characters.json'][0]
+  await send('save_character', { ...sheet, profile: { ...sheet.profile, novelaiNegative: 'braids,\nblack glasses' } })
+  const { rows } = await wardrobe()
+  assert.ok(rows.some(row => row.id === 'west'))
+  const profiles = await runtime.getStoryProfiles({}, store['settings.json'], 'fixture', 'one')
+  assert.equal(profiles.character.novelaiNegative, 'braids, black glasses')
+  assert.doesNotMatch(runtime.buildSimpleInstruction(profiles, empty(), null, { novelai: true }), /braids, black glasses/)
+})

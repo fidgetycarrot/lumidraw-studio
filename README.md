@@ -4,13 +4,25 @@ Lumi Studio illustrates story messages in Lumiverse. It works with NovelAI, Draw
 
 ## Try a story with NovelAI V5 Full
 
-1. Update Lumi Studio in Lumiverse and reload the page. Version **1.48.6** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
+1. Update Lumi Studio in Lumiverse and reload the page. Version **1.49.0** builds on the [story continuity fixes](LUMI_STUDIO_1.48.0_NOTES.md).
 2. In **Settings → Image apps**, connect NovelAI if needed. In **Presets**, pick **NovelAI**, **V5 Full (High effort)** and **Story characters → Automatic**. Save the preset and select it for the chat.
 3. In **Story**, choose **Only when I press Scan** or **Automatic after replies**. Under **More drawing options**, keep **Use the simple pipeline** enabled. Set the people limit high enough for the scene.
 4. Check **This chat** for the cast and the person you play. When two people share a first name, give each sheet a distinct full name. Put permanent traits under appearance and starting clothes in the default outfit.
 5. Try **Scan latest** on a passage with two people doing something together. To check an existing picture before spending on another render, open it and choose **Re-run parser (prompt only)**. An ordinary redraw reuses the old prompt.
 
-Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
+Automatic uses one shared scene and separate Character boxes for V5 groups. One person gets one prompt unless their sheet has individual exclusions. To compare layouts, choose **One prompt with | separators** in the same preset. V4.5 uses inline separators on Automatic.
+
+### NovelAI story prompts in 1.49.0
+
+On a new scan, Lumi gives each visible saved character a short ID for the parser. The ID links actions, outfits and props to the correct sheet even when the picture places people in a different order. Older replies that use names still work.
+
+The parser chooses one camera view, describes the room’s layout, and separates background objects from items someone is using. Lumi filters clothing and markings for each person in that view. For example, a seated character lifting a knee can show their trousers while another person’s shoes stay out of frame. The complete wardrobe remains in chat memory.
+
+Lumi shortens overlapping appearance tags in the outgoing caption. Saved sheets stay intact. NovelAI keeps your artist weights even in scenery shots and places **End of prompt** once in the shared prompt.
+
+**Optional exclusions** are under **Library → Characters** or **Personas**. Open the sheet and choose **NovelAI & Anima Tags → NovelAI exclusions**. If one person keeps inheriting someone else’s glasses, enter `glasses` on the person who should never wear them. Leave it blank for people who sometimes wear glasses. Use **Automatic** with V5 Full High effort or select **Character boxes**. Inline prompts and Medium effort skip individual exclusions.
+
+Existing pictures keep their original prompts. Use **Re-run parser (prompt only)** to inspect a new version of an older scene.
 
 ### Removing someone from a cast in 1.48.6
 
