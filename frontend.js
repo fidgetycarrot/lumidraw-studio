@@ -2,7 +2,7 @@
 // Injects a launcher button + studio panel styled with Lumiverse theme
 // variables. All traffic goes through the backend module.
 
-  const EXTENSION_VERSION = '1.48.5'
+  const EXTENSION_VERSION = '1.48.6'
 
 function lumidrawSimTrackerSummary(reference) {
   const d = reference && reference.diagnostic
@@ -2214,6 +2214,12 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       .ld-card-prompt{border-left:4px solid #8b5cf6!important}
       .ld-card-prompt>.ld-subtitle{color:#c4b5fd!important}
       .ld-card-cast{border-left:4px solid #38bdf8!important}
+      .ld-cast-members{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+      .ld-cast-member{display:inline-flex;gap:6px;align-items:center;padding:3px 9px;border-radius:14px;border:1px solid var(--ld-border,#424860);font-size:12px;overflow-wrap:anywhere;max-width:100%}
+      .ld-cast-member button{background:transparent;color:inherit;cursor:pointer;font:inherit;border:none;padding:4px 0}
+      .ld-cast-member-open{text-decoration:underline;text-underline-offset:2px}
+      .ld-cast-member button.ld-cast-remove{color:#fda4af;border-left:1px solid var(--ld-border,#424860);padding-left:7px}
+      .ld-cast-member button:hover{text-decoration:underline}
       .ld-card-cast>.ld-subtitle{color:#7dd3fc!important}
       .ld-card-debug{border-left:4px solid #10b981!important}
       .ld-card-debug>.ld-subtitle{color:#6ee7b7!important}
@@ -2592,6 +2598,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     }
     resetChoices()
     memoryPick.addEventListener('change', () => { simpleForget.disabled = !memoryPick.value })
+    simpleRefresh.classList.add('ld-simple-refresh')
     simpleRefresh.type = 'button'; simpleForget.type = 'button'
     const renderSimpleMemory = async () => {
       resetChoices()
@@ -6749,6 +6756,7 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
       if (Array.isArray(res.characters)) characters = res.characters
       if (Array.isArray(res.personas)) personas = res.personas
       renderCharacterList(); renderPersonaList()
+      refreshCastAddList()
       const name = (wallEntries(kind).find(item => item && item.id === id) || {}).name || 'They'
       const story = libStories.find(item => item.key === storyKey)
       setStatus(status, storyKey ? `${name} is now in ${story ? story.title : 'that story'}.` : `${name} is no longer in that story.`, 'good')
@@ -6780,14 +6788,17 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     } else face.appendChild(Object.assign(document.createElement('div'), { className: 'ld-wall-initial', textContent: String(item.name || '?').trim().charAt(0).toUpperCase() }))
     const tips = sheetCheckup(item.profile || {}).tips
     if (tips.length) face.appendChild(Object.assign(document.createElement('span'), { className: 'ld-wall-dot', textContent: String(tips.length), title: tips.join('\n') }))
-    if (story && (story.guessed || []).includes(item.id)) face.appendChild(Object.assign(document.createElement('span'), { className: 'ld-wall-guess', textContent: '?', title: `Added because their name came up in ${story.title}. Use “Not here” if that’s wrong.` }))
+    if (story && (story.guessed || []).includes(item.id)) face.appendChild(Object.assign(document.createElement('span'), { className: 'ld-wall-guess', textContent: '?', title: `Added because their name came up in ${story.title}. Use the menu to remove a wrong match.` }))
     // Hover menu.
     const menu = document.createElement('div'); menu.className = 'ld-wall-hover'
     const act = (label, title, run) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label; b.title = title; b.addEventListener('click', event => { event.stopPropagation(); run() }); menu.appendChild(b) }
     act('Open', 'Open the sheet', () => openPersonaEditor(item.id, kind))
     if (!item.archived) act(url ? 'New face' : 'Make face', 'Draw a portrait from the sheet as it is now', () => makePortraits(kind, [item.id]))
     if (url && !item.archived) act('Avatar…', 'Use this portrait as a card’s or persona’s avatar in Lumiverse', () => openAvatarPicker(url, { name: item.name, storyKeys: libStories.filter(s => s[kind === 'character' ? 'characters' : 'personas'].includes(item.id) && !String(s.key).startsWith('name:')).map(s => s.key) }))
-    if (storyKey) act('Not here', 'Take them out of this story', () => wallLink(kind, item.id, '', storyKey))
+    if (storyKey) act(kind === 'character' ? 'Remove' : 'Not here', 'Take them out of this story', () => {
+      if (kind === 'character' && !window.confirm(`Remove “${item.name}” from all chats in “${story?.title || 'this story'}”? Their Library sheet stays saved.`)) return
+      wallLink(kind, item.id, '', storyKey)
+    })
     act(item.archived ? 'Bring back' : 'Archive', item.archived ? 'Show them in the Library again' : 'Hide them. Nothing is deleted.', () => archiveEntries(kind, [item.id], !item.archived))
     if (item.archived) act('Delete', 'Delete for good', () => wallDelete(kind, item))
     face.appendChild(menu)
@@ -6800,11 +6811,13 @@ swim = blue bikini | aliases: the pool"></textarea><div class="ld-hint">A <b>loo
     return tile
   }
   async function wallDelete(kind, item) {
-    if (!confirm(`Delete “${item.name}” for good? This can’t be undone.`)) return
+    const scope = kind === 'character' ? ' from the Library and every cast' : ''
+    if (!confirm(`Delete “${item.name}”${scope} for good? This can’t be undone.`)) return
     const status = kind === 'character' ? '.ld-charlib-status' : '.ld-persona-status'
     try {
       const result = await call(kind === 'character' ? 'delete_character' : 'delete_persona', { id: item.id })
       refreshCastAddList()
+      loadLibStories(true)
       if (kind === 'character') characters = result.characters || []; else personas = result.personas || []
       renderCharacterList(); renderPersonaList()
       setStatus(status, `Deleted “${item.name}”.`, 'good')
@@ -9933,30 +9946,54 @@ ${entry.prompt || ''}`.trim()
     }, 150)
   }
 
-  function renderCastMembers(rows) {
+  function renderCastMembers(rows, hiddenLead, chatId) {
     const box = $('.ld-cast-members')
     if (!box) return
-    const list = (rows || []).filter((row) => row && (row.name || row.ref))
-    if (!list.length) {
-      box.innerHTML = '<div class="ld-help" style="margin:0">Nobody yet. Add someone below, or start the story and Lumi Studio picks up its character and persona.</div>'
-      return
+    box.replaceChildren()
+    box.dataset.chatId = chatId || currentWardrobeChatId()
+    for (const row of rows || []) {
+      // Old outfit notes remain editable in Clothing tracking. They aren't people.
+      if (!row || row.orphan || !(row.name || row.ref)) continue
+      const name = row.name || row.ref
+      const chip = document.createElement('span')
+      chip.className = 'ld-cast-member'
+      const label = document.createElement(row.id ? 'button' : 'span')
+      label.textContent = name
+      if (row.id) {
+        label.type = 'button'
+        label.className = 'ld-cast-member-open'
+        label.dataset.id = row.id
+        label.title = 'Open sheet · ' + (row.appearance || name)
+      }
+      chip.appendChild(label)
+      const note = row.ref === 'persona' ? 'playing as' : row.chatRole === 'character' ? 'chat character' : row.declared ? 'story' : ''
+      if (note) chip.appendChild(Object.assign(document.createElement('small'), { textContent: '(' + note + ')' }))
+      if (row.ref !== 'persona' && (row.id || row.leadAnchor)) {
+        const drop = document.createElement('button')
+        drop.type = 'button'
+        drop.className = 'ld-cast-remove'
+        drop.textContent = 'Remove'
+        drop.setAttribute('aria-label', 'Remove ' + name + ' from this chat')
+        drop.dataset.id = row.id || ''
+        drop.dataset.ref = row.ref
+        drop.dataset.name = name
+        drop.dataset.lead = row.leadAnchor || ''
+        chip.appendChild(drop)
+      }
+      box.appendChild(chip)
     }
-    const clean = (value) => String(value || '').replace(/[<>&"]/g, '')
-    box.innerHTML = '<div style="display:flex;flex-wrap:wrap;gap:6px">' + list.map((row) => {
-      const name = clean(row.name || row.ref)
-      const note = row.chatRole === 'character' ? ' <span style="opacity:.55">(chat character)</span>'
-        : row.declared ? ' <span style="opacity:.55">(added by the story)</span>' : ''
-      const open = row.source === 'library' && row.id
-        ? ` data-id="${clean(row.id)}" title="Open ${name}'s sheet"` : ''
-      const link = open ? 'cursor:pointer;text-decoration:underline;' : ''
-      return `<span class="ld-cast-member${open ? ' ld-cast-member-open' : ''}"${open} ` +
-        `style="${link}padding:3px 9px;border-radius:999px;border:1px solid var(--ld-border, rgba(255,255,255,.12));font-size:12px">${name}${note}</span>`
-    }).join('') + '</div>' +
-      '<div class="ld-help" style="margin-top:4px">Change outfits or remove someone under Clothing tracking.</div>'
+    if (!box.childElementCount) box.textContent = 'Nobody in this cast yet.'
+    if (hiddenLead && !wardrobeLibrary.some(item => item.id === hiddenLead.id)) {
+      const restore = document.createElement('button')
+      restore.type = 'button'
+      restore.className = 'ld-btn ld-compact ld-restore-lead'
+      restore.textContent = 'Restore chat character'
+      box.appendChild(restore)
+    }
   }
 
-  function renderWardrobeRows(rows) {
-    renderCastMembers(rows)
+  function renderWardrobeRows(rows, hiddenLead, chatId) {
+    renderCastMembers(rows, hiddenLead, chatId)
     wardrobeReadSequence++
     const box = $('.ld-wardrobe-rows')
     if (!box) return
@@ -10014,7 +10051,7 @@ ${entry.prompt || ''}`.trim()
             .join('') + '</select>'
         : ''
       const remove = row.id
-        ? `<button class="ld-btn ld-compact" data-act="wardrobe-drop" data-id="${row.id}" data-name="${name}" data-declared="${row.declared ? '1' : ''}" title="${row.declared ? 'Delete this character — the story invented it' : "Remove from this chat's cast; the saved character is kept"}" style="padding:2px 7px">×</button>`
+        ? `<button type="button" class="ld-btn ld-compact" data-act="wardrobe-drop" data-ref="${ref}" title="Remove ${attrName} from this chat’s cast" style="padding:2px 7px">×</button>`
         : ''
       // WHERE THESE TAGS LIVE, and a way to get there. "Lumi Studio has the Fanny
       // character saved somehow, somewhere cause the image it produced used the
@@ -10077,16 +10114,11 @@ ${entry.prompt || ''}`.trim()
     if (fantasyBox) fantasyBox.checked = !!(active && active.fantasy)
     const summary = $('.ld-cast-summary')
     if (summary) {
-      const who = active
-        ? [active.character, active.persona, ...(active.members || [])].filter(Boolean).join(' · ') || 'Nobody in this cast yet.'
-        : 'No saved cast picked — that is fine. This chat keeps its own list.'
-      // Sharing a cast is legitimate — the same two people really can be in two
-      // stories — but it means a character one story introduces joins the other's
-      // list too. Copy is the answer, and it is one button away.
-      const shared = res.sharedWith > 0
-        ? `  ·  shared with ${res.sharedWith} other chat${res.sharedWith === 1 ? '' : 's'}: a character introduced in either one joins both. Press Copy to give this story its own.`
+      // The live people appear just above. A second list from the saved
+      // cast can disagree with it when a host card or persona takes a role.
+      summary.textContent = res.sharedWith > 0
+        ? `Shared with ${res.sharedWith} other chat${res.sharedWith === 1 ? '' : 's'}. Editing membership here gives this chat its own copy.`
         : ''
-      summary.textContent = who + shared
       summary.style.color = res.sharedWith > 0 ? 'var(--ld-warn, #d9a441)' : ''
     }
   }
@@ -10211,7 +10243,7 @@ ${entry.prompt || ''}`.trim()
       // sent. Any wardrobe read now refreshes it.
       if (Array.isArray(res.characters)) { characters = res.characters; renderCharacterList() }
       if (quiet && $('.ld-wardrobe-rows') && $('.ld-wardrobe-rows').contains(document.activeElement)) return res
-      renderWardrobeRows(res.rows)
+      renderWardrobeRows(res.rows, res.hiddenLead, res.chatId)
       renderWardrobeAdd(res.rows)
       if (quiet) return
       const where = res.chatId
@@ -10238,7 +10270,11 @@ ${entry.prompt || ''}`.trim()
   function refreshCastAddList() {
     if (!$('.ld-wardrobe-add')) return
     clearTimeout(castAddRefreshTimer)
-    castAddRefreshTimer = setTimeout(() => { loadWardrobe(true, false).catch(() => {}) }, 150)
+    castAddRefreshTimer = setTimeout(() => {
+      loadWardrobe(true, false).catch(() => {})
+      loadCasts({ chatId: currentWardrobeChatId() })
+      $('.ld-simple-refresh')?.click()
+    }, 150)
   }
 
   function renderWardrobeAdd(rows) {
@@ -10258,21 +10294,48 @@ ${entry.prompt || ''}`.trim()
     }).join('')
   }
 
+  let castEditPending = false
+  async function editMembership(change, message) {
+    const chatId = currentWardrobeChatId(), epoch = wardrobeViewEpoch
+    const box = $('.ld-cast-members')
+    if (castEditPending) return
+    if (!chatId || box?.dataset.chatId !== chatId) {
+      setStatus('.ld-cast-status', 'Wait for this chat to load before editing its cast.', 'err')
+      return
+    }
+    castEditPending = true
+    setStatus('.ld-cast-status', 'Updating cast…', '')
+    try {
+      const res = await call('wardrobe', { chatId, ...change }, 30000)
+      if (!wardrobeContextCurrent(chatId, epoch)) return
+      wardrobeLibrary = res.library || []
+      if (Array.isArray(res.characters)) characters = res.characters
+      renderWardrobeRows(res.rows, res.hiddenLead, res.chatId)
+      renderWardrobeAdd(res.rows)
+      loadCasts({ chatId })
+      loadLibStories(true)
+      $('.ld-simple-refresh')?.click()
+      setStatus('.ld-cast-status', message, 'good')
+      setStatus('.ld-wardrobe-status', message, 'good')
+    } catch (e) {
+      if (!wardrobeContextCurrent(chatId, epoch)) return
+      setStatus('.ld-cast-status', e.message, 'err')
+      setStatus('.ld-wardrobe-status', e.message, 'err')
+    } finally { castEditPending = false }
+  }
+
+  function removeMember(button) {
+    const { id, name, lead } = button.dataset
+    if (!window.confirm(`Remove “${name}” from this chat’s cast? Library sheets and other chats stay intact.`)) return
+    return editMembership(id ? { remove: [id] } : { hideLead: lead }, `Removed “${name}” from this chat.`)
+  }
+
   if ($('[data-act="wardrobe-add"]')) {
-    $('[data-act="wardrobe-add"]').addEventListener('click', async () => {
-      const chatId = currentWardrobeChatId(), epoch = wardrobeViewEpoch
+    $('[data-act="wardrobe-add"]').addEventListener('click', () => {
       const select = $('.ld-wardrobe-add')
-      if (!select || !select.value) { setStatus('.ld-wardrobe-status', 'Pick a saved character first.', 'err'); return }
-      const label = select.options[select.selectedIndex].textContent
-      try {
-        const res = await call('wardrobe', { chatId, add: select.value }, 15000)
-        if (!wardrobeContextCurrent(chatId, epoch)) return
-        wardrobeLibrary = res.library || wardrobeLibrary
-        if (Array.isArray(res.characters)) { characters = res.characters; renderCharacterList() }
-        renderWardrobeRows(res.rows)
-        renderWardrobeAdd(res.rows)
-        setStatus('.ld-wardrobe-status', `Added ${label.split('  ')[0]} to this chat's cast.`, 'good')
-      } catch (e) { if (wardrobeContextCurrent(chatId, epoch)) setStatus('.ld-wardrobe-status', e.message, 'err') }
+      if (!select?.value) { setStatus('.ld-cast-status', 'Pick a saved character first.', 'err'); return }
+      const label = select.options[select.selectedIndex].textContent.split('  ')[0]
+      return editMembership({ add: select.value }, `Added “${label}” to this chat.`)
     })
   }
 
@@ -10298,7 +10361,7 @@ ${entry.prompt || ''}`.trim()
         rememberWardrobeDiagnostic({ operation: 'sync_latest', messageId: res.syncMessageId || '', syncDiagnostics: res.syncDiagnostics || {}, syncRejected: res.syncRejected || [] }, chatId)
         wardrobeLibrary = res.library || wardrobeLibrary
         if (Array.isArray(res.characters)) { characters = res.characters; renderCharacterList() }
-        renderWardrobeRows(res.rows)
+        renderWardrobeRows(res.rows, res.hiddenLead, res.chatId)
         renderWardrobeAdd(res.rows)
         loadCasts({ chatId }).catch(() => {})
         const updates = res.synced || []
@@ -10346,26 +10409,17 @@ ${entry.prompt || ''}`.trim()
   // The save button is created by renderWardrobeRows, so the listener is delegated.
   if ($('.ld-wardrobe-rows')) {
     $('.ld-wardrobe-rows').addEventListener('change', async (event) => {
-      const chatId = currentWardrobeChatId(), epoch = wardrobeViewEpoch
       const swapEl = event.target.closest('.ld-wardrobe-swap')
       if (!swapEl || !swapEl.value) return
       const from = swapEl.getAttribute('data-id')
       const label = swapEl.options[swapEl.selectedIndex].textContent
-      try {
-        const res = await call('wardrobe', { chatId, replace: { from, to: swapEl.value } }, 15000)
-        if (!wardrobeContextCurrent(chatId, epoch)) return
-        wardrobeLibrary = res.library || wardrobeLibrary
-        if (Array.isArray(res.characters)) { characters = res.characters; renderCharacterList() }
-        renderWardrobeRows(res.rows)
-        renderWardrobeAdd(res.rows)
-        setStatus('.ld-wardrobe-status', `Now using your saved ${label}. The story's version was replaced.`, 'good')
-      } catch (e) {
-        if (!wardrobeContextCurrent(chatId, epoch)) return
-        setStatus('.ld-wardrobe-status', e.message, 'err')
-      }
+      return editMembership({ replace: { from, to: swapEl.value } }, `Now using “${label}” in this chat.`)
     })
     if ($('.ld-cast-members')) {
       $('.ld-cast-members').addEventListener('click', (event) => {
+        const drop = event.target.closest('.ld-cast-remove')
+        if (drop) return removeMember(drop)
+        if (event.target.closest('.ld-restore-lead')) return editMembership({ restoreLead: true }, 'Restored the chat character.')
         const open = event.target.closest('.ld-cast-member-open')
         if (!open) return
         event.preventDefault()
@@ -10387,21 +10441,8 @@ ${entry.prompt || ''}`.trim()
       }
       const drop = event.target.closest('[data-act="wardrobe-drop"]')
       if (drop) {
-        const name = drop.getAttribute('data-name') || 'this character'
-        const declared = !!drop.getAttribute('data-declared')
-        const question = declared
-          ? `Delete ${name}? The story invented this one, so nothing you wrote is lost.`
-          : `Remove ${name} from this chat's cast? The character itself is kept in the Characters tab.`
-        if (!window.confirm(question)) return
-        try {
-          const res = await call('wardrobe', { chatId, remove: [drop.getAttribute('data-id')] }, 15000)
-          if (!wardrobeContextCurrent(chatId, epoch)) return
-          renderWardrobeRows(res.rows)
-          setStatus('.ld-wardrobe-status', `${name} removed.`, 'good')
-        } catch (e) {
-          if (!wardrobeContextCurrent(chatId, epoch)) return
-          setStatus('.ld-wardrobe-status', e.message, 'err')
-        }
+        const member = [...$('.ld-cast-members').querySelectorAll('.ld-cast-remove')].find(button => button.dataset.ref === drop.dataset.ref)
+        if (member) return removeMember(member)
         return
       }
       const save = event.target.closest('[data-act="wardrobe-save-one"]')
@@ -10417,7 +10458,7 @@ ${entry.prompt || ''}`.trim()
       try {
         const res = await call('wardrobe', { set, chatId }, 15000)
         if (!wardrobeContextCurrent(chatId, epoch)) return
-        renderWardrobeRows(res.rows)
+        renderWardrobeRows(res.rows, res.hiddenLead, res.chatId)
         const returned = (res.rows || []).find((item) => String(item.ref || '') === String(ref)) || {}
         setStatus('.ld-wardrobe-status', clear
           ? (returned.fallback
@@ -12446,7 +12487,9 @@ ${entry.prompt || ''}`.trim()
           const summary = $('.ld-cast-summary')
           if (summary) summary.textContent = 'Loading this chat…'
           const members = $('.ld-cast-members')
-          if (members) members.innerHTML = ''
+          if (members) { members.replaceChildren(); members.dataset.chatId = '' }
+          wardrobeLibrary = []
+          renderWardrobeAdd([])
           setStatus('.ld-wardrobe-status', '', '')
           setStatus('.ld-cast-status', '', '')
 

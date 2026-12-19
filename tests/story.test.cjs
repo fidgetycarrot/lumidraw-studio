@@ -517,3 +517,159 @@ test('NovelAI group instructions keep incidental room details separate from the 
   assert.doesNotMatch(instruction, /3-6 short place and lighting tags/)
   assert.doesNotMatch(api.buildSimpleInstruction(profiles, empty(), null, {}), /two or three features/)
 })
+
+// Exercise the actual panel message handlers with a fresh store for each story.
+function castFixture() {
+  const members = [
+    { id: 'west', name: west.anchor, profile: { anchor: west.anchor, countTag: '1girl', appearanceTags: 'black hair' } },
+    { id: 'lee', name: lee.anchor, profile: { anchor: lee.anchor, countTag: '1girl', appearanceTags: 'white hair',
+      declaredByStory: true, declaredInChat: 'one' } },
+  ]
+  const store = {
+    'characters.json': members,
+    'casts.json': [{ id: 'shared', name: 'Train', characterLibraryId: 'west', characterProfile: members[0].profile,
+      characterTags: 'old tags', personaProfile: { anchor: 'Sam', countTag: '1boy' }, castLibraryIds: ['lee'] }],
+    'chat_cast.json': { one: 'shared', two: 'shared' },
+    'settings.json': { activePreset: 'Art', chatLeads: false, autoCharTags: false },
+    'presets.json': [{ name: 'Art' }],
+    'scene_memory.json': { 'one::cast:shared': { outfits: { character: ['hat'], mira_lee: ['coat'] } } },
+    'simple_cast.json': { one: { people: {
+      'ref:mira_lee': { name: lee.anchor, libraryId: 'lee', ref: 'mira_lee' },
+      'ref:character': { name: west.anchor, libraryId: 'west', ref: 'character' },
+    } }, two: { people: { 'ref:mira_lee': { name: lee.anchor, libraryId: 'lee' } } } },
+  }
+  const replies = []
+  const host = { ...api.spindle, storage: {
+    async getJson(key, options) { return structuredClone(store[key] ?? options.fallback) },
+    async setJson(key, value) { store[key] = structuredClone(value) },
+  }, chats: { async get(id) { return { id, characterId: 'story-' + id } } },
+  sendToFrontend(message) { replies.push(structuredClone(message)) } }
+  const runtime = { spindle: host, setTimeout, clearTimeout, Buffer }
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../backend.js'), 'utf8'), runtime)
+  async function send(type, payload, expectError = false) {
+    await host.receive({ type, ...payload }, 'fixture')
+    const result = replies.pop()
+    assert.equal(result.ok, !expectError, result.error)
+    return result
+  }
+  const wardrobe = (args = {}) => send('wardrobe', { chatId: 'one', ...args })
+  return { store, host, runtime, send, wardrobe }
+}
+
+test('remove and re-add a declared character in one shared chat, even after rescanning', async () => {
+  const { store, runtime, wardrobe } = castFixture()
+  const original = structuredClone(store['characters.json'])
+  const result = await wardrobe({ remove: ['lee'] })
+  assert.deepEqual(result.removed, ['lee'])
+  assert.deepEqual(store['characters.json'], original)
+  assert.deepEqual(result.rows.filter(row => !row.orphan).map(row => row.name), [west.anchor, 'Sam'])
+  assert.equal(result.rows.find(row => row.id === 'west').tags, 'hat')
+  assert.equal(store['chat_cast.json'].two, 'shared')
+  assert.notEqual(store['chat_cast.json'].one, 'shared')
+  assert.ok((await wardrobe({ chatId: 'two' })).rows.some(row => row.id === 'lee'))
+  assert.deepEqual(Object.keys(store['simple_cast.json'].one.people), ['ref:character'])
+  assert.ok(store['simple_cast.json'].two.people['ref:mira_lee'])
+  const declaration = { content: '[LUMICAST]{"name":"Mira Lee","tags":"white hair"}[/LUMICAST]' }
+  assert.equal(runtime.extractCastDeclarations(declaration.content).length, 1)
+  await runtime.absorbCastDeclarations([declaration], null, {}, 'one')
+  assert.ok(!(await wardrobe()).rows.some(row => row.id === 'lee'))
+  assert.ok((await wardrobe({ add: 'lee' })).rows.some(row => row.id === 'lee'))
+})
+
+test('remove saved lead with no preset and never revive a deleted profile snapshot', async () => {
+  const { store, wardrobe, send } = castFixture()
+  store['presets.json'] = []
+  const result = await wardrobe({ remove: ['west'] })
+  assert.ok(!result.rows.some(row => row.name === west.anchor))
+  assert.ok(result.rows.some(row => row.id === 'lee'))
+  assert.equal(store['characters.json'].length, 2)
+  store['characters.json'].shift() // deletion made with an older release
+  assert.ok(!(await wardrobe({ chatId: 'two' })).rows.some(row => row.name === west.anchor))
+  const casts = await send('casts', { chatId: 'two' })
+  assert.equal(casts.casts.find(c => c.id === 'shared').character, '')
+})
+
+test('permanent deletion removes links and snapshots from every cast and preserves unrelated people', async () => {
+  const { store, wardrobe, send } = castFixture()
+  store['casts.json'].push({ id: 'unused', castLibraryIds: ['lee', 'west'] })
+  await send('delete_character', { id: 'west' })
+  const [saved, other] = store['casts.json']
+  assert.equal(saved.characterLibraryId, '')
+  assert.equal(saved.characterProfile, null)
+  assert.equal(saved.characterTags, '')
+  assert.deepEqual(other.castLibraryIds, ['lee'])
+  assert.ok((await wardrobe()).rows.some(row => row.name === 'Sam'))
+  assert.deepEqual(store['characters.json'].map(p => p.id), ['lee'])
+})
+
+test('Library story removal survives declared origin and preserves another story and its link', async () => {
+  const { store, send, wardrobe } = castFixture()
+  store['characters.json'][1].storyLink = { cardId: 'story-two' }
+  for (const id of ['lee', 'west']) {
+    const { stories } = await send('library_link', { id, kind: 'character', fromKey: 'story-one', storyKey: '' })
+    assert.ok(!stories.find(s => s.key === 'story-one')?.characters.includes(id))
+    assert.ok(stories.find(s => s.key === 'story-two').characters.includes(id))
+  }
+  assert.equal(store['characters.json'][1].storyLink.cardId, 'story-two')
+  assert.ok(!(await wardrobe()).rows.some(row => row.id))
+  assert.equal((await wardrobe({ chatId: 'two' })).rows.filter(row => row.id).length, 2)
+})
+
+test('a host lead can be hidden locally and restored without altering the host or persona', async () => {
+  const { store, host, wardrobe } = castFixture()
+  store['settings.json'].chatLeads = true
+  host.characters = { async get(id) { return { id, name: lee.anchor, imageTags: 'white hair' } } }
+  assert.equal((await wardrobe()).rows[0].id, 'lee')
+  assert.ok(!(await wardrobe({ remove: ['lee'] })).rows.some(row => row.name === lee.anchor))
+  assert.ok((await wardrobe({ add: 'lee' })).rows.some(row => row.name === lee.anchor))
+  host.characters = { async get(id) { return { id, name: 'New Lead', imageTags: 'glasses' } } }
+  const lead = (await wardrobe()).rows[0]
+  assert.equal(lead.leadAnchor, 'New Lead')
+  const hidden = await wardrobe({ hideLead: lead.leadAnchor })
+  assert.ok(!hidden.rows.some(row => row.name === 'New Lead'))
+  assert.ok(hidden.rows.some(row => row.name === 'Sam'))
+  assert.equal((await wardrobe({ restoreLead: true })).rows[0].name, 'New Lead')
+})
+
+test('missing chat and stale cast changes fail without a write', async () => {
+  const { store, send } = castFixture()
+  const before = structuredClone(store['casts.json'])
+  await send('wardrobe', { remove: ['west'] }, true)
+  await send('wardrobe', { chatId: 'one', remove: ['unknown'] }, true)
+  assert.deepEqual(store['casts.json'], before)
+})
+
+test('old deleted IDs do not use the twelve cast slots or appear as saved people', async () => {
+  const { store, send, wardrobe } = castFixture()
+  store['characters.json'].pop()
+  store['casts.json'][0].castLibraryIds = Array.from({ length: 12 }, (_, i) => 'missing-' + i)
+  store['characters.json'].push({ id: 'live', name: 'Lou', profile: { anchor: 'Lou', appearanceTags: 'glasses' } })
+  assert.ok((await wardrobe({ add: 'live' })).rows.some(row => row.id === 'live'))
+  const memory = await send('simple_memory_get', { chatId: 'one' })
+  assert.deepEqual(memory.people.map(p => p.libraryId), ['west'])
+  const { stories } = await send('library_stories', {})
+  assert.deepEqual(stories.find(s => s.key === 'story-one').characters.sort(), ['live', 'west'])
+})
+
+test('story-wide removal keeps same-story chats together and spares a third chat', async () => {
+  const { host, store, send, wardrobe } = castFixture()
+  store['chat_cast.json'].three = 'shared'
+  host.chats.get = async id => ({ id, characterId: id === 'three' ? 'other' : 'train' })
+  await send('library_link', { id: 'lee', kind: 'character', fromKey: 'train', storyKey: '' })
+  const { one, two, three } = store['chat_cast.json']
+  assert.equal(one, two)
+  assert.notEqual(one, three)
+  assert.ok(!(await wardrobe({ chatId: 'two' })).rows.some(row => row.id === 'lee'))
+  assert.ok((await wardrobe({ chatId: 'three' })).rows.some(row => row.id === 'lee'))
+  assert.deepEqual(store['simple_cast.json'].two.people, {})
+})
+
+test('swapping a story-created sheet keeps both sheets and the original shared cast', async () => {
+  const { store, wardrobe } = castFixture()
+  store['characters.json'].push({ id: 'live', name: 'Lou', profile: { anchor: 'Lou', appearanceTags: 'glasses' } })
+  const changed = await wardrobe({ replace: { from: 'lee', to: 'live' } })
+  assert.ok(changed.rows.some(row => row.id === 'live'))
+  assert.ok(!changed.rows.some(row => row.id === 'lee'))
+  assert.equal(store['characters.json'].length, 3)
+  assert.ok((await wardrobe({ chatId: 'two' })).rows.some(row => row.id === 'lee'))
+})

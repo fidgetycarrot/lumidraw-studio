@@ -1107,6 +1107,7 @@ async function getCasts() {
 
 async function saveCasts(casts) {
   await spindle.storage.setJson(CASTS_FILE, casts, { indent: 2 })
+  libraryStoriesCache.value = null
 }
 
 async function getChatCastMap() {
@@ -1121,6 +1122,7 @@ async function bindChatToCast(chatId, castId) {
   if (castId) map[chat] = String(castId)
   else delete map[chat]
   await spindle.storage.setJson(CHAT_CAST_FILE, map, { indent: 2 })
+  libraryStoriesCache.value = null
   spindle.log.info(`[lumidraw] chat ${chat} is now using cast ${castId || '(none — chat-local leads only)'}`)
   return map
 }
@@ -1264,6 +1266,7 @@ async function getCharacters() {
 
 async function saveCharacters(characters) {
   await spindle.storage.setJson(CHARACTERS_FILE, characters, { indent: 2 })
+  libraryStoriesCache.value = null
 }
 
 async function getHistory() {
@@ -5360,7 +5363,11 @@ async function absorbCastDeclarations(messages, targetIndex, preset, chatId = ''
   let castIds = Array.isArray((boundCast || {}).castLibraryIds)
     ? boundCast.castLibraryIds.slice() : []
   const addedIds = []
+  const excluded = new Set(boundCast?.removedDeclarations || [])
+  if (boundCast?.hiddenLead?.name) excluded.add(simpleKey(boundCast.hiddenLead.name))
   for (const entry of declared) {
+    // A rescan can include the very declaration the user just removed.
+    if (excluded.has(simpleKey(entry.name))) { skipped.push(entry.name); continue }
     const key = normalizeIdentityText(entry.name)
     const existing = characters.find((item) => normalizeIdentityText(item && item.name) === key)
     if (existing) {
@@ -5379,9 +5386,6 @@ async function absorbCastDeclarations(messages, targetIndex, preset, chatId = ''
         countTag: entry.countTag,
         appearanceTags: entry.appearance.join(', '),
         defaultOutfit: entry.outfit.join(', '),
-        // Recorded so a profile you wrote is never mistaken for one the story
-        // invented — and so removal can delete the story's inventions while never
-        // touching a character you typed in yourself.
         declaredByStory: true,
         // Which story invented them. An entry without this is from before the
         // scoping existed and cannot be attributed, so it stays visible
@@ -7184,6 +7188,76 @@ async function writeCastIds(preset, chatId, ids) {
   return { next, where: `the cast "${boundCast.name}"` }
 }
 
+// Membership is independent of sheet ownership, even for a story-created sheet.
+// Remember full declaration names because old LumiCast blocks have no sheet ID.
+function editCastMember(cast, remove, add) {
+  const ids = cast.castLibraryIds || []
+  const lead = !!remove && cast.characterLibraryId === remove.id
+  const excluded = new Set(cast.removedDeclarations || [])
+  if (remove && simpleKey(remove.name)) excluded.add(simpleKey(remove.name))
+  if (add) excluded.delete(simpleKey(add.name))
+  const next = ids.filter(id => !remove || id !== remove.id)
+  if (add && !lead && cast.characterLibraryId !== add.id && !next.includes(add.id)) {
+    next.splice(remove ? Math.max(0, ids.indexOf(remove.id)) : next.length, 0, add.id)
+  }
+  return {
+    ...cast, castLibraryIds: next.filter(id => !lead || id !== add?.id),
+    removedDeclarations: [...excluded],
+    ...(lead ? { characterLibraryId: add?.id || '', characterProfile: null, characterTags: '' } : {}),
+    ...(add && cast.hiddenLead?.id === add.id ? { hiddenLead: null } : {}),
+  }
+}
+
+// A cast can be bound to several chats. Fork it before a local edit, carrying
+// the current chat's wardrobe to the new scope so other people keep their looks.
+async function editChatCast(chatId, edit, group = [chatId]) {
+  const current = await createChatLocalCast(chatId)
+  const casts = await getCasts()
+  const index = casts.findIndex(cast => cast && cast.id === current.id)
+  if (index < 0) throw new Error('The cast changed. Refresh and try again.')
+  const next = edit(casts[index])
+  const map = await getChatCastMap()
+  if (map[chatId] !== current.id) throw new Error('The cast changed. Refresh and try again.')
+  const shared = Object.keys(map).filter(key => map[key] === current.id)
+  if (shared.some(key => !group.includes(key))) {
+    const id = 'cast_chat_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7)
+    const memory = await getSceneMemory()
+    let carried = false
+    for (const chat of shared.filter(key => group.includes(key))) {
+      map[chat] = id
+      const previous = memory[sceneMemoryKey(chat, 'cast:' + current.id)]
+      if (previous) {
+        memory[sceneMemoryKey(chat, 'cast:' + id)] = previous
+        carried = true
+      }
+    }
+    if (carried) await spindle.storage.setJson(SCENE_MEMORY_FILE, memory, { indent: 2 })
+    casts.push({ ...next, id, name: current.name + ' copy', migratedFromPreset: '', chatLocal: true, createdAt: Date.now() })
+    await saveCasts(casts)
+    await spindle.storage.setJson(CHAT_CAST_FILE, map, { indent: 2 })
+  } else {
+    casts[index] = next
+    await saveCasts(casts)
+  }
+}
+
+// Only discard memories tied to this exact sheet. Never guess from a first
+// name or a reusable role such as "character".
+async function forgetSheetMemory(id, chatId = '') {
+  const all = await readSimpleCastAll()
+  let changed = false
+  for (const [chat, memory] of Object.entries(all)) {
+    if (chatId && chat !== chatId) continue
+    for (const [key, person] of Object.entries(memory?.people || {})) {
+      if (id && person?.libraryId === id && person.ref !== 'persona') {
+        delete memory.people[key]
+        changed = true
+      }
+    }
+  }
+  if (changed) await spindle.storage.setJson(SIMPLE_CAST_FILE, all, { indent: 2 })
+}
+
 async function castSourceFor(preset, chatId) {
   let cast = await castForChat(chatId)
   if (!cast) { try { cast = await castFromStoryLinks(chatId) } catch (error) { spindle.log.warn('[lumidraw] story cast: ' + error.message) } }
@@ -7197,6 +7271,7 @@ async function castSourceFor(preset, chatId) {
     characterTags: cast.characterTags || '',
     personaTags: cast.personaTags || '',
     castLibraryIds: Array.isArray(cast.castLibraryIds) ? cast.castLibraryIds : [],
+    hiddenLead: cast.hiddenLead || null,
     activeCastId: cast.id,
     activeCastName: cast.name,
     fantasySetting: !!cast.fantasy,
@@ -7237,17 +7312,15 @@ async function getStoryProfiles(preset, settings, userId, chatId) {
   const needsLibrary = !!(preset.characterLibraryId || (Array.isArray(preset.castLibraryIds) && preset.castLibraryIds.length))
   const characterLibrary = needsLibrary ? await getCharacters() : []
 
-  let characterSource = preset.characterProfile
-  let characterFallbackTags = preset.characterTags ||
-    (settings.autoCharTags !== false ? await getCharacterImageTags(userId, chatId) : '')
+  // Never revive a deleted sheet from a migrated preset's frozen copy.
+  let character = null
   if (preset.characterLibraryId) {
-    const linked = characterLibrary.find((item) => item && item.id === preset.characterLibraryId)
-    if (linked && linked.profile) {
-      characterSource = linked.profile
-      characterFallbackTags = linked.profile.appearanceTags || ''
-    }
+    const linked = characterLibrary.find(item => item && item.id === preset.characterLibraryId)
+    if (linked?.profile) character = normalizeStoryLead(linked.profile, '', 'character', linked.id)
+  } else if (!preset.hiddenLead) {
+    const fallback = preset.characterTags || (settings.autoCharTags !== false ? await getCharacterImageTags(userId, chatId) : '')
+    character = normalizeStoryLead(preset.characterProfile, fallback, 'character')
   }
-  const character = normalizeStoryLead(characterSource, characterFallbackTags, 'character', preset.characterLibraryId)
 
   let personaSource = preset.personaProfile
   let personaFallbackTags = preset.personaTags || ''
@@ -7269,8 +7342,9 @@ async function getStoryProfiles(preset, settings, userId, chatId) {
   // Four was right when you filled these by hand. A story that can introduce its
   // own cast needs headroom, and silently dropping the fifth person is the kind of
   // thing that becomes a mystery three sessions later. Prune in the Characters tab.
-  const castIds = Array.isArray(preset.castLibraryIds) ? preset.castLibraryIds.slice(0, 12) : []
-  for (let index = 0; index < castIds.length; index++) {
+  // Dangling IDs from older deletions must not take up visible slots.
+  const castIds = Array.isArray(preset.castLibraryIds) ? preset.castLibraryIds : []
+  for (let index = 0; index < castIds.length && cast.length < 12; index++) {
     const linked = characterLibrary.find((item) => item && item.id === castIds[index])
     if (!linked || !linked.profile) continue
     if (linked.id === preset.characterLibraryId) continue // already the main character
@@ -7297,7 +7371,7 @@ async function getStoryProfiles(preset, settings, userId, chatId) {
   let leadPersona = persona
   if (settings.chatLeads !== false) {
     const occupants = await chatOccupants(userId, chatId)
-    const fromChat = await cardProfile(spindle.characters, occupants.characterId, 'character', userId)
+    const fromChat = preset.hiddenLead ? null : await cardProfile(spindle.characters, occupants.characterId, 'character', userId)
     // The host may not expose a personas API at all — LumiDraw's own probe has a
     // line asking whether spindle.personas exists, which suggests past me was not
     // sure either. So try the host first, then LumiDraw's own persona library,
@@ -16793,6 +16867,7 @@ async function libraryStories(userId) {
   const chatIds = uniqueStrings([...Object.keys(castMap), ...Object.keys(personaMap),
     ...characters.map(item => item && item.profile && item.profile.declaredInChat).filter(Boolean)])
   const stories = new Map()
+  const characterIds = new Set(characters.map(item => item?.id).filter(Boolean))
   const names = new Map()
   for (const chatId of chatIds) {
     const info = await chatInfoFor(userId, chatId)
@@ -16806,13 +16881,15 @@ async function libraryStories(userId) {
     story.lastAt = Math.max(story.lastAt, info.at || 0)
     const cast = casts.find(item => item && item.id === castMap[chatId])
     if (cast) {
-      if (cast.characterLibraryId) story.characters.add(cast.characterLibraryId)
-      for (const id of cast.castLibraryIds || []) story.characters.add(id)
+      if (characterIds.has(cast.characterLibraryId)) story.characters.add(cast.characterLibraryId)
+      for (const id of cast.castLibraryIds || []) if (characterIds.has(id)) story.characters.add(id)
       if (cast.personaLibraryId) story.personas.add(cast.personaLibraryId)
     }
     const persona = personaMap[chatId]
     if (persona) story.personas.add(typeof persona === 'string' ? persona : String(persona.id || ''))
-    for (const item of characters) if (item && item.profile && item.profile.declaredInChat === chatId) story.characters.add(item.id)
+    // Origin is useful for legacy chats with no cast. Once bound, membership
+    // comes from the cast. A sheet's birthplace must not undo an unlink.
+    if (!cast) for (const item of characters) if (item?.profile?.declaredInChat === chatId) story.characters.add(item.id)
     stories.set(key, story)
   }
   // 1.46.0: characters and personas linked to a story (by Paige, LumiCast, a
@@ -16887,30 +16964,37 @@ async function linkToStory(userId, kind, id, storyKey, fromKey = '') {
   const stories = await libraryStories(userId)
   const chatsByKey = libraryStoriesCache.chatsByKey || new Map()
   const entry = { ...list[index] }
-  const oldKey = fromKey || (entry.storyLink && entry.storyLink.cardId) || ''
+  const linkKey = entry.storyLink?.cardId || ''
+  const oldKey = fromKey || linkKey
+  const oldStory = stories.find(item => item.key === oldKey)
+  const linkedHere = linkKey === oldKey || (oldStory && linkKey === 'name:' + oldStory.title.trim().toLowerCase())
   if (storyKey) {
     const story = stories.find(item => item.key === storyKey)
     entry.storyLink = { cardId: storyKey, cardName: story ? story.title : '', ...(entry.storyLink && entry.storyLink.cardId === storyKey && entry.storyLink.role ? { role: entry.storyLink.role } : {}), source: 'hand', at: Date.now() }
-  } else delete entry.storyLink
-  list[index] = entry
-  if (kind === 'persona') await savePersonas(list); else await saveCharacters(list)
+  } else if (linkedHere) delete entry.storyLink
   if (kind === 'character') {
-    const casts = await getCasts()
-    const castMap = await getChatCastMap()
-    let changed = false
-    const edit = (key, add) => {
-      for (const chatId of chatsByKey.get(key) || []) {
-        const cast = casts.find(item => item && item.id === castMap[chatId])
-        if (!cast) continue
-        const ids = Array.isArray(cast.castLibraryIds) ? cast.castLibraryIds : []
-        const next = add ? uniqueStrings([...ids, id]) : ids.filter(other => other !== id)
-        if (next.length !== ids.length) { cast.castLibraryIds = next; changed = true }
+    if (oldKey && oldKey !== storyKey) {
+      const chats = chatsByKey.get(oldKey) || []
+      for (const chat of chats) {
+        const cast = await castForChat(chat)
+        if (cast?.characterLibraryId === id || cast?.castLibraryIds?.includes(id) || entry.profile?.declaredInChat === chat) {
+          await editChatCast(chat, source => editCastMember(source, entry, null), chats)
+        }
+        await forgetSheetMemory(id, chat)
       }
     }
-    if (oldKey && oldKey !== storyKey) edit(oldKey, false)
-    if (storyKey) edit(storyKey, true)
-    if (changed) await saveCasts(casts)
+    if (storyKey) {
+      const chats = chatsByKey.get(storyKey) || []
+      for (const chat of chats) {
+        const cast = await castForChat(chat)
+        if (cast && cast.characterLibraryId !== id && !cast.castLibraryIds?.includes(id)) {
+          await editChatCast(chat, source => editCastMember(source, null, entry), chats)
+        }
+      }
+    }
   }
+  list[index] = entry
+  if (kind === 'persona') await savePersonas(list); else await saveCharacters(list)
   libraryStoriesCache = { at: 0, userId: '', value: null }
   return { [kind === 'persona' ? 'personas' : 'characters']: list, stories: await libraryStories(userId) }
 }
@@ -20148,10 +20232,14 @@ spindle.onFrontendMessage(async (payload, userId) => {
         const chatId = String(payload.chatId || '')
         if (!chatId) throw new Error('Open a chat first.')
         const memory = await readSimpleCast(chatId)
+        // Older versions could leave a saved-sheet memory after deleting its sheet.
+        const liveIds = new Set((await getCharacters()).map(item => item?.id))
         reply = ok(payload, requestId, { chatId, setting: memory.setting, updatedAt: memory.updatedAt,
           places: Object.entries(memory.places || {}).map(([key, place]) => ({ key, ...place })).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
           things: Object.entries(memory.things || {}).map(([key, thing]) => ({ key, ...thing })).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)),
-          people: Object.entries(memory.people).map(([key, person]) => ({ key, ...person }))
+          people: Object.entries(memory.people)
+            .filter(([, person]) => !person.libraryId || person.ref === 'persona' || liveIds.has(person.libraryId))
+            .map(([key, person]) => ({ key, ...person }))
             .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)) })
         break
       }
@@ -21073,86 +21161,53 @@ spindle.onFrontendMessage(async (payload, userId) => {
             throw error
           }
         }
-        // Swapping a cast member for one from your library.
-        //
-        // The story declares a character with whatever tags it invented. If you
-        // already HAVE that person written properly — Fanny lives in a lorebook
-        // here, not on the character card — the invented version is a worse
-        // duplicate. This replaces it in the cast list, and deletes the story's
-        // copy because nothing of yours was in it.
-        let swapped = ''
-        if (payload.replace && payload.replace.from && payload.replace.to && preset) {
-          const from = String(payload.replace.from)
-          const to = String(payload.replace.to)
-          const boundCast = await castForChat(chatId)
-          const source = boundCast || { castLibraryIds: [] }
-          const ids = (source.castLibraryIds || []).map((id) => (String(id) === from ? to : String(id)))
-          const characters = await getCharacters()
-          const doomed = characters.find((item) => item && String(item.id) === from &&
-            item.profile && item.profile.declaredByStory)
-          if (doomed) await saveCharacters(characters.filter((item) => item !== doomed))
-          await writeCastIds(preset, chatId, ids)
-          swapped = to
-          const named = (characters.find((item) => String(item.id) === to) || {}).name || to
-          spindle.log.info(`[lumidraw] cast swap · using your saved "${named}" instead of the story's version` +
-            (doomed ? `; the story's ${doomed.name} was deleted` : ''))
-        }
-
-        // ADD SOMEBODY FROM YOUR LIBRARY. "It's still using the lumicast Fanny
-        // Price. I don't see how to change it." There was no control for this
-        // anywhere that worked: the preset editor's cast list writes to the
-        // PRESET, and a chat bound to a cast reads the CAST — so adding her
-        // there was a no-op you could not see. This writes where the chat reads.
-        let addedFromLibrary = ''
-        if (payload.add && preset) {
-          const wanted = String(payload.add)
-          const boundCast = await castForChat(chatId)
-          const source = boundCast || { castLibraryIds: [] }
-          const ids = [...(source.castLibraryIds || []), wanted]
-          const { where } = await writeCastIds(preset, chatId, ids)
-          const named = ((await getCharacters()).find((item) => String(item.id) === wanted) || {}).name || wanted
-          addedFromLibrary = wanted
-          spindle.log.info(`[lumidraw] cast · added your saved "${named}" to ${where}`)
-        }
-
-        // Removing a cast member. The rule that keeps this safe: a character the
-        // STORY invented is deleted outright, because nothing of yours is in it.
-        // A character YOU added is only unlinked from this preset — never
-        // deleted, because you wrote it and I have no business throwing it away.
-        let removed = []
-        if (Array.isArray(payload.remove) && payload.remove.length && preset) {
-          const wanted = new Set(payload.remove.map((id) => String(id || '').trim()).filter(Boolean))
-          const characters = await getCharacters()
-          // Remove from wherever the rows CAME from. This was written in 0.73
-          // against preset.castLibraryIds; two releases later the cast became the
-          // source of the rows and nobody moved the removal, so the × edited a
-          // list the panel no longer reads and appeared to do nothing.
-          const boundCast = await castForChat(chatId)
-          const source = boundCast || { castLibraryIds: [] }
-          const keepIds = (source.castLibraryIds || []).filter((id) => !wanted.has(String(id)))
-          const doomed = characters.filter((item) => item && wanted.has(String(item.id)) &&
-            item.profile && item.profile.declaredByStory)
-          if (doomed.length) {
-            await saveCharacters(characters.filter((item) => !doomed.includes(item)))
+        let swapped = '', addedFromLibrary = ''
+        const removed = []
+        const removeIds = Array.isArray(payload.remove) ? uniqueStrings(payload.remove.map(String).filter(Boolean)) : []
+        if (payload.add || payload.replace || removeIds.length || payload.hideLead || payload.restoreLead) {
+          if (!String(payload.chatId || '').trim()) throw new Error('Open the chat before editing its cast.')
+          const library = await getCharacters()
+          const addId = String(payload.add || payload.replace?.to || '')
+          const add = library.find(item => item.id === addId)
+          if (addId && !add) throw new Error('That sheet is no longer in your Library.')
+          if (payload.replace) {
+            if (!add || !payload.replace.from) throw new Error('Choose a replacement character.')
+            removeIds.push(String(payload.replace.from))
           }
-          if (keepIds.join('|') !== (source.castLibraryIds || []).join('|')) {
-            if (boundCast) {
-              const casts = await getCasts()
-              const index = casts.findIndex((item) => item && item.id === boundCast.id)
-              if (index >= 0) {
-                casts[index] = { ...casts[index], castLibraryIds: keepIds }
-                await saveCasts(casts)
-              }
+          const before = await getStoryProfiles(preset || {}, settings, userId, chatId)
+          const people = [before.character, ...before.cast].filter(Boolean)
+          if (payload.add && before.cast.length >= 12 && !people.some(person => person.libraryId === addId)) {
+            throw new Error('This cast already has 12 additional characters. Remove one first.')
+          }
+          const lead = before.character
+          if (payload.hideLead && (!lead || lead.libraryId || lead.anchor !== payload.hideLead)) {
+            throw new Error('This chat’s lead changed. Refresh and try again.')
+          }
+          const leaving = removeIds.map(id => {
+            const item = library.find(sheet => sheet.id === id)
+            if (!item || !people.some(person => person.libraryId === id)) throw new Error('That character is no longer in this cast.')
+            return item
+          })
+          await editChatCast(chatId, cast => {
+            let next = cast
+            for (const item of leaving) next = editCastMember(next, item, payload.replace ? add : null)
+            if (payload.add) next = editCastMember(next, null, add)
+            if (payload.restoreLead) next = { ...next, hiddenLead: null }
+            if (payload.hideLead || (!add && lead?.chatRole === 'character' && removeIds.includes(lead.libraryId))) {
+              next = { ...next, hiddenLead: { id: lead.libraryId || '', name: lead.anchor } }
             }
+            return next
+          })
+          for (const item of leaving) {
+            await forgetSheetMemory(item.id, chatId)
+            removed.push(item.id)
           }
-          removed = [...wanted]
-          spindle.log.info(`[lumidraw] removed ${removed.length} from ` +
-            (boundCast ? `the cast "${boundCast.name}"` : 'this unbound chat') +
-            (doomed.length ? `; ${doomed.map((item) => item.name).join(', ')} were the story's and were deleted` : ''))
+          if (payload.add) addedFromLibrary = addId
+          if (payload.replace) swapped = addId
         }
 
         const entry = await readSceneMemory(chatId, presetName, userId)
-        const profiles = preset ? await getStoryProfiles(preset, settings, userId, chatId) : null
+        const profiles = await getStoryProfiles(preset || {}, settings, userId, chatId)
         const boundCastForRows = await castForChat(chatId)
 
         if (payload.set && typeof payload.set === 'object') {
@@ -21197,10 +21252,8 @@ spindle.onFrontendMessage(async (payload, userId) => {
             wardrobeAt: Number(stateMeta.at) || 0,
             wardrobeEvidence: String(stateMeta.evidence || ''),
             wardrobeMessageId: String(stateMeta.messageId || ''),
-            // Only cast members carry a library id, so only they are removable —
-            // the main character and the persona come from the preset itself and
-            // there is nothing sensible to remove them from.
-            id: profile.libraryId || '',
+            id: profile.ref === 'persona' ? '' : profile.libraryId || '',
+            leadAnchor: profile === profiles.character && !profile.libraryId ? profile.anchor : '',
             // WHERE THE TAGS LIVE. "lumidraw has the Fanny character saved
             // somehow, somewhere cause the image it produced used the lumicast
             // tags. But I can't find where it is to edit it."
@@ -21209,7 +21262,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
             // on screen said so, and the panel's copy of that tab was stale
             // anyway. A row that produced tags should say where they came from
             // and take you there.
-            source: profile.libraryId ? 'library' : (boundCastForRows ? 'cast' : 'chat'),
+            source: profile.ref !== 'persona' && profile.libraryId ? 'library' : (boundCastForRows ? 'cast' : 'chat'),
             // WHAT THIS ROW IS ACTUALLY CONTRIBUTING. The input beside it edits
             // clothes; "edit what it has to make it correct" is about these, and
             // until now they were invisible — so a wrong profile looked
@@ -21254,6 +21307,7 @@ spindle.onFrontendMessage(async (payload, userId) => {
         // opened — which is why a character that demonstrably exists could not
         // be found. Every wardrobe reply now carries the current library.
         reply = ok(payload, requestId, { rows, chatId, preset: presetName, added, scanError, removed, swapped,
+          hiddenLead: boundCastForRows?.hiddenLead || null,
           wardrobeDisputes: scCopy(entry && entry.wardrobeDisputes || []),
           storyContinuity: await readStoryContinuityStatus(userId, chatId, presetName),
           library, characters: characterLib, addedFromLibrary, dressed, synced, syncRejected, syncModel, syncMessageId, syncDiagnostics })
@@ -21354,7 +21408,8 @@ spindle.onFrontendMessage(async (payload, userId) => {
             name: item.name,
             migratedFromPreset: item.migratedFromPreset || '',
             fantasy: !!item.fantasy,
-            character: (item.characterProfile && (item.characterProfile.promptName || item.characterProfile.anchor)) || '',
+            character: item.characterLibraryId ? characters.find(c => c.id === item.characterLibraryId)?.name || '' :
+              item.hiddenLead ? '' : (item.characterProfile?.promptName || item.characterProfile?.anchor || ''),
             persona: (item.personaProfile && (item.personaProfile.promptName || item.personaProfile.anchor)) || '',
             members: (item.castLibraryIds || [])
               .map((id) => (characters.find((c) => c && c.id === id) || {}).name)
@@ -21583,7 +21638,15 @@ spindle.onFrontendMessage(async (payload, userId) => {
 
       case 'delete_character': {
         const id = String(payload.id || '').trim()
-        const characters = (await getCharacters()).filter((item) => item && item.id !== id)
+        if (!id) throw new Error('Choose a character to delete.')
+        const library = await getCharacters()
+        const sheet = library.find(item => item && item.id === id) || { id }
+        const characters = library.filter(item => item && item.id !== id)
+        const casts = await getCasts()
+        const updated = casts.map(cast => cast && (cast.characterLibraryId === id || cast.castLibraryIds?.includes(id))
+          ? editCastMember(cast, sheet, null) : cast)
+        if (updated.some((item, index) => item !== casts[index])) await saveCasts(updated)
+        await forgetSheetMemory(id)
         await saveCharacters(characters)
         reply = ok(payload, requestId, { characters })
         break
